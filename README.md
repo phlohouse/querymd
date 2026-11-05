@@ -84,6 +84,7 @@ The package contains the renderer and its assets. It contains no project data or
 ## Validate locally
 
 ```bash
+uv run ruff check src tests
 uv run python -m unittest discover -s tests -v
 uv build --wheel --out-dir /tmp/querymd-dist
 ```
