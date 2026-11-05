@@ -89,7 +89,8 @@ charts:
 ```
 
 The chart's query supplies the data, so the spec must not declare `data` or `datasets`
-anywhere, including inside layers or lookups. That keeps the report self-contained.
+anywhere, including inside layers or lookups, and cannot use `url` settings or `image` marks,
+which load files when the report is opened. That keeps the report self-contained.
 The report theme supplies fonts, colours, and the light and dark variants. Anything set under
 the spec's own `config` overrides the theme. Single-view specs default to 720 × 300 and fit
 the page width when viewed; concatenated, faceted, and repeated specs keep their authored sizes.

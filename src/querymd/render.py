@@ -292,6 +292,10 @@ def vega_lite_spec(settings: dict, rows: list) -> dict:
             for key, value in node.items():
                 if key in {"data", "datasets"} and not top:
                     raise ValueError("vega_lite specs cannot declare data; the chart's query supplies it")
+                if key == "url":
+                    raise ValueError("vega_lite specs cannot load URLs; reports must stay self-contained")
+                if key == "mark" and "image" in (value, value.get("type") if isinstance(value, dict) else None):
+                    raise ValueError("vega_lite specs cannot use image marks; they load files when viewed")
                 check(value, False)
         elif isinstance(node, list):
             for item in node:

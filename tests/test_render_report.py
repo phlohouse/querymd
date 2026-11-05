@@ -287,7 +287,11 @@ class ReportTest(unittest.TestCase):
 
         for bad, message in [({"data": {"url": "x.csv"}, "mark": "bar"}, "cannot declare data"),
                              ({"layer": [{"data": {"url": "https://example.com/x.csv"}, "mark": "bar"}]},
-                              "cannot declare data")]:
+                              "cannot declare data"),
+                             ({"mark": "image", "encoding": {"url": {"field": "channel"}}}, "cannot use image marks"),
+                             ({"layer": [{"mark": {"type": "image"}}]}, "cannot use image marks"),
+                             ({"mark": "point", "encoding": {"url": {"value": "https://example.com/a.png"}}},
+                              "cannot load URLs")]:
             with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, message):
                 reporter.chart_spec({"query": "channels", "vega_lite": bad}, [], [])
         with self.assertRaisesRegex(ValueError, "remove x"):
