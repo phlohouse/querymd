@@ -106,6 +106,15 @@ tables:
       volume_l: ',.2f'
 ```
 
+Set `limit` to show only the first rows of a long result; a note under the table gives the
+total, and the CSV download keeps every row:
+
+```yaml
+tables:
+  events:
+    limit: 50
+```
+
 Set `query` to show a query under a different table name. A table may share its name only
 with its own query. Formats use Python's format specification, which matches the chart
 `y_format` syntax for the common cases (`,.2f`, `.1%`, `,d`). A format that does not fit a

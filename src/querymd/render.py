@@ -338,13 +338,17 @@ def chart_body(settings: dict, columns: list, rows: list) -> dict:
     return spec
 
 
-def table_settings(name: str, tables: dict, queries: dict) -> tuple[str, dict]:
-    """Return the query and column settings for a `{{ table:name }}` reference."""
+def table_settings(name: str, tables: dict, queries: dict) -> tuple[str, dict, int | None]:
+    """Return the query, column settings and row limit for a `{{ table:name }}` reference."""
     if name in tables:
         settings = mapping(tables[name], f"Table {name}")
-        unknown = settings.keys() - {"query", "columns"}
+        unknown = settings.keys() - {"query", "columns", "limit"}
         if unknown:
-            raise ValueError(f"Table {name}: unknown fields {', '.join(sorted(unknown))}; use query and columns")
+            raise ValueError(f"Table {name}: unknown fields {', '.join(sorted(unknown))}; "
+                             "use query, columns and limit")
+        limit = settings.get("limit")
+        if limit is not None and (not isinstance(limit, int) or isinstance(limit, bool) or limit < 1):
+            raise ValueError(f"Table {name}: limit must be a positive whole number of rows")
         query = settings.get("query", name)
         if query not in queries:
             raise ValueError(f"Table {name}: unknown query {query}")
@@ -359,9 +363,9 @@ def table_settings(name: str, tables: dict, queries: dict) -> tuple[str, dict]:
             if unknown:
                 raise ValueError(f"Table {name}: columns.{column} has unknown fields {', '.join(sorted(unknown))}")
             columns[str(column)] = value
-        return query, columns
+        return query, columns, limit
     if name in queries:
-        return name, {}
+        return name, {}, None
     raise ValueError(f"Unknown table reference: {name}")
 
 
@@ -380,8 +384,11 @@ def cell_text(value: object, spec: str | None, label: str) -> str:
     return str(value)
 
 
-def table_html(columns: list, rows: list, settings: dict | None = None, name: str = "table") -> str:
+def table_html(columns: list, rows: list, settings: dict | None = None, name: str = "table",
+               limit: int | None = None) -> str:
     settings = settings or {}
+    total = len(rows)
+    rows = rows[:limit]
     unknown = settings.keys() - set(columns)
     if unknown:
         raise ValueError(f"Table {name}: unknown columns {', '.join(sorted(unknown))}")
@@ -399,7 +406,11 @@ def table_html(columns: list, rows: list, settings: dict | None = None, name: st
         f"<td{attributes(column)}>"
         f"{html.escape(cell_text(row[column], settings.get(column, {}).get('format'), f'Table {name} column {column}'))}"
         "</td>" for column in columns) + "</tr>" for row in rows)
-    return f'<div class="wide"><table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table></div>'
+    note = ""
+    if len(rows) < total:
+        note = (f'<p class="table-note">Showing the first {len(rows):,} of {total:,} rows. '
+                "The CSV download under Query and data has every row.</p>")
+    return f'<div class="wide"><table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table></div>{note}'
 
 
 def download(name: str, mime: str, data: bytes, label: str) -> str:
@@ -603,8 +614,8 @@ def render(plan: Plan, results: Results) -> str:
         if kind == "chart":
             replacement = chart_html[name]
         else:
-            query, columns = table_settings(name, plan.tables, plan.queries)
-            replacement = (table_html(*results.rows[query], columns, name) +
+            query, columns, limit = table_settings(name, plan.tables, plan.queries)
+            replacement = (table_html(*results.rows[query], columns, name, limit) +
                            workings(plan.queries[query], csv_links[query]))
         token = copy.copy(tokens[index])
         tokens[index] = token

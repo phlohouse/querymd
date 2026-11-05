@@ -346,6 +346,17 @@ class ReportTest(unittest.TestCase):
         self.write_report("{{ table:channel_table }}\n")
         with self.assertRaisesRegex(ValueError, "cannot apply"):
             reporter.build(self.report, self.output, {})
+        self.config["tables"] = {"channels": {"limit": 1}}
+        self.write_report("{{ table:channels }}\n")
+        content = reporter.build(self.report, self.output, {}).read_text(encoding="utf-8")
+        self.assertEqual(content.split("</table>")[0].count("<tr>"), 2)
+        self.assertIn("Showing the first 1 of 2 rows", content)
+        self.assertEqual(len(list(csv.DictReader(io.StringIO(attachment(self.output, "channels.csv").decode())))), 2)
+        for bad in [0, -3, 1.5, True, "10"]:
+            self.config["tables"] = {"channels": {"limit": bad}}
+            self.write_report("{{ table:channels }}\n")
+            with self.subTest(limit=bad), self.assertRaisesRegex(ValueError, "limit must be a positive"):
+                reporter.build(self.report, self.output, {})
         self.config["tables"] = {"ratios": {"query": "channels"}}
         self.write_report("{{ table:ratios }}\n")
         with self.assertRaisesRegex(ValueError, "shares its name"):
