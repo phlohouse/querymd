@@ -2,8 +2,8 @@ queries:
   trend: |
     SELECT day, series, value
     FROM measurements
-    WHERE series = $series
-    ORDER BY day
+    WHERE series IN (SELECT unnest($series))
+    ORDER BY day, series
 charts:
   trend:
     query: trend
@@ -11,5 +11,26 @@ charts:
     title: Measurements over time
     x: day:T
     y: value:Q
+    series: series:N
     x_label: Day
     y_label: Measured value
+  spread:
+    query: trend
+    vega_lite:
+      title: Daily values against the overall mean
+      layer:
+        - mark: bar
+          encoding:
+            x: {field: day, type: ordinal, timeUnit: yearmonthdate, title: Day}
+            y: {field: value, type: quantitative, title: Measured value}
+            color: {field: series, type: nominal}
+            xOffset: {field: series}
+        - mark: {type: rule, strokeDash: [4, 4], strokeWidth: 2}
+          encoding:
+            y: {aggregate: mean, field: value, type: quantitative}
+tables:
+  trend:
+    columns:
+      day: {label: Day}
+      series: {label: Series}
+      value: {label: Measured value, format: ',.1f'}

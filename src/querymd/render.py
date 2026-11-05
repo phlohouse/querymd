@@ -2,6 +2,7 @@
 
 import argparse
 import base64
+import copy
 import csv
 from datetime import date, datetime, timezone
 from decimal import Decimal
@@ -13,7 +14,10 @@ import json
 import math
 from pathlib import Path
 import re
+import sys
 import tempfile
+import time
+import warnings
 
 import altair as alt
 import duckdb
@@ -25,8 +29,16 @@ import yaml
 NAME = re.compile(r"[a-zA-Z_][a-zA-Z0-9_]*\Z")
 REFERENCE = re.compile(r"\{\{\s*(chart|table):([a-zA-Z_][a-zA-Z0-9_]*)\s*\}\}")
 ASSETS = Path(__file__).parent / "assets"
+DEFINITIONS = ("sources", "queries", "charts", "tables", "parameters")
+SCALARS = (str, int, float, bool, date, type(None))
+BUILT_IN_CHART_FIELDS = {"type", "x", "y", "series", "title", "subtitle", "x_label", "y_label", "y_format"}
+COMPOSITE_CHART_KEYS = {"concat", "hconcat", "vconcat", "facet", "repeat"}
 # Interfere-inspired categorical colours stay consistent across light and dark charts.
 PALETTE = ["#0090ff", "#f76b15", "#30a46c", "#ab6400", "#d6409f", "#00a2c7", "#6e56cf", "#8d8d8d"]
+
+
+class UnusedDefinitionWarning(UserWarning):
+    """A chart, table or parameter defined in the report itself is never used."""
 
 
 def named(value: str) -> str:
@@ -46,7 +58,7 @@ def parse_report(text: str) -> tuple[dict, str]:
     if not match:
         raise ValueError("Start the Markdown file with a fenced ```report YAML block")
     config = mapping(yaml.safe_load(match[1]), "Report configuration")
-    for key in ("sources", "queries", "charts", "parameters"):
+    for key in DEFINITIONS:
         mapping(config.get(key, {}), key)
     return config, text[match.end():]
 
@@ -55,16 +67,16 @@ def compose_report(config: dict, base: Path) -> tuple[dict, list]:
     includes = config.get("include", [])
     if not isinstance(includes, list) or any(not isinstance(path, str) for path in includes):
         raise ValueError("include must be a list of YAML file paths")
-    merged = {key: {} for key in ("sources", "queries", "charts", "parameters")}
+    merged = {key: {} for key in DEFINITIONS}
     merged["evidence"] = []
     definitions = []
     owners = {}
 
     def merge(definition: dict, directory: Path, origin: str, *, local: bool) -> None:
-        for key in ("sources", "queries", "charts", "parameters"):
+        for key in DEFINITIONS:
             for name, value in mapping(definition.get(key, {}), f"{origin}: {key}").items():
                 named(name)
-                if key in {"sources", "charts"}:
+                if key in {"sources", "charts", "tables"}:
                     value = dict(mapping(value, f"{origin}: {key}.{name}"))
                 if key == "sources" and "path" in value:
                     value["path"] = str((directory / value["path"]).resolve())
@@ -72,7 +84,7 @@ def compose_report(config: dict, base: Path) -> tuple[dict, list]:
                 if name in existing and not local and existing[name] != value:
                     raise ValueError(f"Conflicting {key}.{name} in {owners[key, name]} and {origin}; "
                                      "use distinct names or share one definition")
-                if local and name in existing and key in {"sources", "charts"}:
+                if local and name in existing and key in {"sources", "charts", "tables"}:
                     value = existing[name] | value
                 existing[name] = value
                 owners[key, name] = origin
@@ -99,6 +111,32 @@ def compose_report(config: dict, base: Path) -> tuple[dict, list]:
     return config | merged, definitions
 
 
+def parameter_value(name: str, value: object, default: object) -> object:
+    """Validate a parameter; list parameters accept lists or comma-separated strings."""
+    if isinstance(default, list) and not isinstance(value, list):
+        if value is None or value == "":
+            value = []
+        elif isinstance(value, str):
+            value = [yaml.safe_load(item.strip()) for item in value.split(",")]
+        else:
+            value = [value]
+    if not isinstance(value, list):
+        if not isinstance(value, SCALARS):
+            raise ValueError(f"Parameter {name} must be a scalar or a list of scalars")
+        return value
+    kinds = set()
+    for item in value:
+        if not isinstance(item, SCALARS) or isinstance(item, list):
+            raise ValueError(f"Parameter {name} must be a scalar or a list of scalars")
+        if item is not None:
+            numeric = isinstance(item, (int, float)) and not isinstance(item, bool)
+            kinds.add("number" if numeric else type(item).__name__)
+    if len(kinds) > 1:
+        raise ValueError(f"Parameter {name} mixes value types ({', '.join(sorted(kinds))}); "
+                         "list items must share one type")
+    return value
+
+
 def fingerprint(path: Path, *, hash_content: bool) -> dict:
     stat = path.stat()
     record = {"path": str(path), "bytes": stat.st_size, "mtime_ns": stat.st_mtime_ns}
@@ -113,6 +151,8 @@ def load_sources(connection: duckdb.DuckDBPyConnection, sources: dict, base: Pat
     for name, source in sources.items():
         named(name)
         source = mapping(source, f"Source {name}")
+        if "path" not in source:
+            raise ValueError(f"Source {name}: missing required field path")
         path = (base / source["path"]).resolve(strict=True)
         if source.get("type") not in {"csv", "duckdb"}:
             raise ValueError(f"Source {name}: type must be csv or duckdb")
@@ -138,14 +178,20 @@ def json_value(value: object) -> object:
         return float(value)
     if isinstance(value, float) and not math.isfinite(value):
         return None
+    if isinstance(value, list):
+        return [json_value(item) for item in value]
     return value
 
 
-def query_rows(connection: duckdb.DuckDBPyConnection, sql: str, parameters: dict) -> tuple[list, list]:
+def query_parameters(connection: duckdb.DuckDBPyConnection, sql: str) -> set:
     statements = connection.extract_statements(sql)
     if len(statements) != 1 or statements[0].type != duckdb.StatementType.SELECT:
         raise ValueError("Each query must contain exactly one SELECT statement")
-    required = statements[0].named_parameters
+    return set(statements[0].named_parameters)
+
+
+def query_rows(connection: duckdb.DuckDBPyConnection, sql: str, parameters: dict) -> tuple[list, list]:
+    required = query_parameters(connection, sql)
     missing = required - parameters.keys()
     if missing:
         raise ValueError(f"Missing query parameters: {', '.join(sorted(missing))}")
@@ -160,11 +206,73 @@ def query_rows(connection: duckdb.DuckDBPyConnection, sql: str, parameters: dict
     return columns, [dict(zip(columns, map(json_value, row))) for row in rows]
 
 
+def theme(*, dark: bool) -> dict:
+    """Shared chart typography, colours, and geometry."""
+    labels = "#b4b4b4" if dark else "#202020"
+    grid = "#3a3a3a" if dark else "#e8e8e8"
+    return {
+        "background": "#1B1B1B" if dark else "white", "font": "Inter Variable", "padding": 12,
+        "view": {"stroke": None},
+        "title": {"anchor": "start", "fontSize": 16, "fontWeight": 600, "color": "#eeeeee" if dark else "#202020",
+                  "subtitleFontSize": 12, "subtitleColor": "#b4b4b4" if dark else "#646464", "offset": 14},
+        "axis": {"labelColor": labels, "labelFontSize": 11, "titleColor": "#b4b4b4" if dark else "#646464",
+                 "titleFontSize": 11, "titleFontWeight": 400, "gridColor": grid,
+                 "domain": False, "tickColor": "#646464" if dark else "#e8e8e8", "labelPadding": 6},
+        "legend": {"orient": "top", "title": None, "labelFontSize": 11, "labelColor": labels},
+        "header": {"labelColor": labels, "titleColor": labels},
+        "range": {"category": PALETTE}, "line": {"strokeWidth": 2.5},
+        "point": {"filled": True, "size": 60}, "bar": {"cornerRadiusEnd": 3},
+        # Marks only reachable from vega_lite charts; Vega's black default vanishes in dark mode.
+        "rule": {"color": labels}, "text": {"color": labels},
+    }
+
+
+def deep_merge(base: dict, override: dict) -> dict:
+    merged = dict(base)
+    for key, value in override.items():
+        merged[key] = deep_merge(merged[key], value) if isinstance(value, dict) and isinstance(
+            merged.get(key), dict) else value
+    return merged
+
+
+def vega_lite_spec(settings: dict, rows: list, *, dark: bool) -> dict:
+    """Wrap an authored Vega-Lite spec with the query's rows and the report theme."""
+    spec = copy.deepcopy(mapping(settings["vega_lite"], "vega_lite"))
+    mixed = BUILT_IN_CHART_FIELDS & settings.keys()
+    if mixed:
+        raise ValueError(f"vega_lite charts define their own encoding; remove {', '.join(sorted(mixed))}")
+
+    def check(node: object, top: bool) -> None:
+        if isinstance(node, dict):
+            for key, value in node.items():
+                if key in {"data", "datasets"} and not top:
+                    raise ValueError("vega_lite specs cannot declare data; the chart's query supplies it")
+                check(value, False)
+        elif isinstance(node, list):
+            for item in node:
+                check(item, False)
+
+    if {"data", "datasets"} & spec.keys():
+        raise ValueError("vega_lite specs cannot declare data; the chart's query supplies it")
+    check(spec, True)
+    spec["data"] = {"values": rows}
+    spec["config"] = deep_merge(theme(dark=dark), spec.get("config", {}))
+    if not COMPOSITE_CHART_KEYS & spec.keys():
+        spec.setdefault("width", 720)
+        spec.setdefault("height", 300)
+    spec.setdefault("$schema", "https://vega.github.io/schema/vega-lite/v5.json")
+    return spec
+
+
 def chart_spec(settings: dict, columns: list, rows: list, *, dark: bool = False) -> dict:
-    palette = PALETTE
+    if "vega_lite" in settings:
+        return vega_lite_spec(settings, rows, dark=dark)
     kind = settings.get("type", "line")
     if kind not in {"line", "bar", "point"}:
-        raise ValueError(f"Unsupported chart type: {kind}; use line, bar or point")
+        raise ValueError(f"Unsupported chart type: {kind}; use line, bar or point, or vega_lite")
+    for required in ("x", "y"):
+        if required not in settings:
+            raise ValueError(f"Missing required field {required}")
 
     def field(value: str, default: str) -> tuple[str, str]:
         parts = value.rsplit(":", 1)
@@ -198,35 +306,78 @@ def chart_spec(settings: dict, columns: list, rows: list, *, dark: bool = False)
     if "series" in settings:
         series, st = field(settings["series"], "nominal")
         domain = sorted({row[series] for row in rows if row[series] is not None}, key=str)
-        encoding["color"] = alt.Color(field=series, type=st, scale=alt.Scale(domain=domain, range=palette))
+        encoding["color"] = alt.Color(field=series, type=st, scale=alt.Scale(domain=domain, range=PALETTE))
         if kind == "bar" and series != x:
             encoding["xOffset"] = alt.XOffset(field=series, type=st)
     else:
-        encoding["color"] = alt.value(palette[0])
-    chart = chart.encode(**encoding).properties(width=720, height=300,
-        title=alt.TitleParams(settings.get("title", y), subtitle=settings.get("subtitle", "")))
-    # Shared chart typography, colours, and geometry.
-    labels = "#b4b4b4" if dark else "#202020"
-    grid = "#3a3a3a" if dark else "#e8e8e8"
-    return chart.configure(
-        background="#1B1B1B" if dark else "white", font="Inter Variable", padding=12,
-        view={"stroke": None},
-        title={"anchor": "start", "fontSize": 16, "fontWeight": 600, "color": "#eeeeee" if dark else "#202020",
-               "subtitleFontSize": 12, "subtitleColor": "#b4b4b4" if dark else "#646464", "offset": 14},
-        axis={"labelColor": labels, "labelFontSize": 11, "titleColor": "#b4b4b4" if dark else "#646464",
-              "titleFontSize": 11, "titleFontWeight": 400, "gridColor": grid,
-              "domain": False, "tickColor": "#646464" if dark else "#e8e8e8", "labelPadding": 6},
-        legend={"orient": "top", "title": None, "labelFontSize": 11, "labelColor": labels},
-        range={"category": palette}, line={"strokeWidth": 2.5},
-        point={"filled": True, "size": 60}, bar={"cornerRadiusEnd": 3},
-    ).to_dict()
+        encoding["color"] = alt.value(PALETTE[0])
+    spec = chart.encode(**encoding).properties(width=720, height=300,
+        title=alt.TitleParams(settings.get("title", y), subtitle=settings.get("subtitle", ""))).to_dict()
+    spec["config"] = theme(dark=dark)
+    return spec
 
 
-def table_html(columns: list, rows: list) -> str:
-    head = "".join(f"<th scope='col'>{html.escape(str(column))}</th>" for column in columns)
+def table_settings(name: str, tables: dict, queries: dict) -> tuple[str, dict]:
+    """Return the query and column settings for a `{{ table:name }}` reference."""
+    if name in tables:
+        settings = mapping(tables[name], f"Table {name}")
+        unknown = settings.keys() - {"query", "columns"}
+        if unknown:
+            raise ValueError(f"Table {name}: unknown fields {', '.join(sorted(unknown))}; use query and columns")
+        query = settings.get("query", name)
+        if query not in queries:
+            raise ValueError(f"Table {name}: unknown query {query}")
+        if name in queries and query != name:
+            raise ValueError(f"Table {name} shares its name with a different query; rename one of them")
+        columns = {}
+        for column, value in mapping(settings.get("columns", {}), f"Table {name}: columns").items():
+            if isinstance(value, str):
+                value = {"format": value}
+            value = mapping(value, f"Table {name}: columns.{column}")
+            unknown = value.keys() - {"format", "label"}
+            if unknown:
+                raise ValueError(f"Table {name}: columns.{column} has unknown fields {', '.join(sorted(unknown))}")
+            columns[str(column)] = value
+        return query, columns
+    if name in queries:
+        return name, {}
+    raise ValueError(f"Unknown table reference: {name}")
+
+
+def cell_text(value: object, spec: str | None, label: str) -> str:
+    if value is None:
+        return "—"
+    if spec is not None:
+        try:
+            return format(value, spec)
+        except (TypeError, ValueError) as error:
+            raise ValueError(f"{label}: format {spec!r} cannot apply to {value!r}") from error
+    if isinstance(value, float):
+        # Shortest stable form: 0.1 + 0.2 shows as 0.3; whole floats keep a decimal point.
+        text = format(value, ".15g")
+        return text + ".0" if text.lstrip("-").isdigit() else text
+    return str(value)
+
+
+def table_html(columns: list, rows: list, settings: dict | None = None, name: str = "table") -> str:
+    settings = settings or {}
+    unknown = settings.keys() - set(columns)
+    if unknown:
+        raise ValueError(f"Table {name}: unknown columns {', '.join(sorted(unknown))}")
+    numeric = {column for column in columns
+               if any(row[column] is not None for row in rows)
+               and all(row[column] is None or (isinstance(row[column], (int, float))
+                                               and not isinstance(row[column], bool)) for row in rows)}
+
+    def attributes(column: str) -> str:
+        return " class='num'" if column in numeric else ""
+
+    head = "".join(f"<th scope='col'{attributes(column)}>"
+                   f"{html.escape(str(settings.get(column, {}).get('label', column)))}</th>" for column in columns)
     body = "".join("<tr>" + "".join(
-        f"<td>{html.escape(str(row[column])) if row[column] is not None else '—'}</td>"
-        for column in columns) + "</tr>" for row in rows)
+        f"<td{attributes(column)}>"
+        f"{html.escape(cell_text(row[column], settings.get(column, {}).get('format'), f'Table {name} column {column}'))}"
+        "</td>" for column in columns) + "</tr>" for row in rows)
     return f'<div class="wide"><table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table></div>'
 
 
@@ -242,19 +393,42 @@ def workings(sql: str, link: str) -> str:
             f'{link}</details>')
 
 
+def references(tokens: list) -> list:
+    """Find `{{ chart:name }}` and `{{ table:name }}` paragraphs, leaving code literal."""
+    found = []
+    for index, token in enumerate(tokens):
+        match = REFERENCE.fullmatch(token.content.strip()) if token.type == "inline" else None
+        if match and tokens[index - 1].type == "paragraph_open":
+            found.append((index, *match.groups()))
+    return found
+
+
+def warn_unused(local: dict, referenced: set, used_parameters: set) -> None:
+    """Warn about charts, tables and parameters written in the report but never used."""
+    for kind in ("chart", "table"):
+        for name in sorted(local[kind + "s"] - {name for k, name in referenced if k == kind}):
+            warnings.warn(f"{kind.capitalize()} {name} is defined in the report but never referenced; "
+                          f"add {{{{ {kind}:{name} }}}} or remove it", UnusedDefinitionWarning, stacklevel=3)
+    for name in sorted(local["parameters"] - used_parameters):
+        warnings.warn(f"Parameter {name} is defined in the report but no query uses ${name}",
+                      UnusedDefinitionWarning, stacklevel=3)
+
+
 def build(report: Path, output: Path, overrides: dict) -> Path:
     report = report.resolve(strict=True)
     text = report.read_text(encoding="utf-8")
     config, body = parse_report(text)
+    local = {key: set(config.get(key, {})) for key in DEFINITIONS}
     config, definitions = compose_report(config, report.parent)
-    unknown = overrides.keys() - config.get("parameters", {}).keys()
+    declared = config.get("parameters", {})
+    unknown = overrides.keys() - declared.keys()
     if unknown:
         raise ValueError(f"Unknown report parameters: {', '.join(sorted(unknown))}")
-    parameters = config.get("parameters", {}) | overrides
-    for name, value in parameters.items():
+    parameters = {}
+    for name, default in declared.items():
         named(name)
-        if not isinstance(value, (str, int, float, bool, date, type(None))):
-            raise ValueError(f"Parameter {name} must be a scalar")
+        parameter_value(name, default, None)
+        parameters[name] = parameter_value(name, overrides.get(name, default), default)
     output = output.resolve()
     if output.suffix.lower() != ".html" or output.is_dir() or output == report:
         raise ValueError("Output must be an HTML file separate from the report definition")
@@ -263,22 +437,46 @@ def build(report: Path, output: Path, overrides: dict) -> Path:
         with output.open(encoding="utf-8") as handle:
             if generator not in handle.read(4096):
                 raise ValueError(f"Refusing to replace a file not generated by this renderer: {output}")
+    md = MarkdownIt("commonmark", {"html": False}).enable("table")
+    tokens = md.parse(body)
+    found = references(tokens)
+    queries = config["queries"]
+    tables = config.get("tables", {})
+    charts = config.get("charts", {})
+    for name in tables:
+        named(name)
+        table_settings(name, tables, queries)
+    for name, settings in charts.items():
+        named(name)
+        settings = mapping(settings, f"Chart {name}")
+        if "query" not in settings:
+            raise ValueError(f"Chart {name}: missing required field query")
+        if settings["query"] not in queries:
+            raise ValueError(f"Chart {name}: unknown query {settings['query']}")
+    for _, kind, name in found:
+        if kind == "chart" and name not in charts:
+            raise ValueError(f"Unknown chart reference: {name}")
+        if kind == "table":
+            table_settings(name, tables, queries)
+    referenced = {(kind, name) for _, kind, name in found}
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output.parent, prefix=".report-") as temporary:
         staged = Path(temporary) / "report.html"
         results = {}
         csv_links = {}
+        used_parameters = set()
         with duckdb.connect() as connection:
             sources = load_sources(connection, config["sources"], report.parent)
             for source in sources.values():
                 if Path(source["path"]) == output:
                     raise ValueError("Output must not replace an input source")
             connection.execute("BEGIN TRANSACTION")
-            for name, sql in config["queries"].items():
+            for name, sql in queries.items():
                 named(name)
                 if not isinstance(sql, str):
                     raise ValueError(f"Query {name} must be a SQL string")
                 try:
+                    used_parameters |= query_parameters(connection, sql)
                     columns, rows = query_rows(connection, sql, parameters)
                 except (duckdb.Error, ValueError) as error:
                     raise ValueError(f"Query {name}: {error}") from error
@@ -290,57 +488,54 @@ def build(report: Path, output: Path, overrides: dict) -> Path:
                 csv_links[name] = download(f"{name}.csv", "text/csv", buffer.getvalue().encode(),
                                            f"Download {name}.csv")
             connection.execute("COMMIT")
+        warn_unused(local, referenced, used_parameters)
         evidence = []
         for path in config.get("evidence", []):
             path = (report.parent / path).resolve(strict=True)
             if path == output:
                 raise ValueError("Output must not replace an evidence file")
             evidence.append(fingerprint(path, hash_content=True))
-        snapshot = {"sources": sources, "parameters": parameters, "queries": config["queries"],
+        snapshot = {"sources": sources, "parameters": parameters, "queries": queries,
                     "evidence": evidence, "definitions": definitions}
         digest = hashlib.sha256(json.dumps(snapshot, sort_keys=True, default=str).encode()).hexdigest()
         chart_html = {}
         specs = {}
         dark_specs = {}
         vl_convert.register_font_directory(str(ASSETS / "fonts"))
-        for name, settings in config.get("charts", {}).items():
-            named(name)
-            settings = mapping(settings, f"Chart {name}")
+        # Only referenced charts are rendered; library charts a report does not use cost nothing.
+        for name in sorted({name for kind, name in referenced if kind == "chart"}):
+            settings = charts[name]
             query = settings["query"]
-            if query not in results:
-                raise ValueError(f"Chart {name}: unknown query {query}")
             columns, rows = results[query]
             variants = {}
-            for theme, dark in [("light", False), ("dark", True)]:
-                spec = chart_spec(settings, columns, rows, dark=dark)
+            for theme_name, dark in [("light", False), ("dark", True)]:
+                try:
+                    spec = chart_spec(settings, columns, rows, dark=dark)
+                    png_bytes = vl_convert.vegalite_to_png(spec, scale=2)
+                    svg = vl_convert.vegalite_to_svg(spec)
+                except ValueError as error:
+                    # Drop vl-convert's JavaScript stack frames; keep the Vega-Lite message.
+                    message = " ".join(line.strip() for line in str(error).splitlines()
+                                       if line.strip() and not line.strip().startswith("at "))
+                    raise ValueError(f"Chart {name}: {message}") from error
                 (dark_specs if dark else specs)[name] = spec
-                png = download(f"{name}.png", "image/png", vl_convert.vegalite_to_png(spec, scale=2), "PNG")
-                svg = vl_convert.vegalite_to_svg(spec)
+                png = download(f"{name}.png", "image/png", png_bytes, "PNG")
                 svg_link = download(f"{name}.svg", "image/svg+xml", svg.encode(), "SVG")
-                variants[theme] = (f'<div class="theme-{theme}">{svg}</div>',
-                                   f'<span class="theme-{theme}">{png} · {svg_link}</span>')
+                variants[theme_name] = (f'<div class="theme-{theme_name}">{svg}</div>',
+                                        f'<span class="theme-{theme_name}">{png} · {svg_link}</span>')
             empty = '<p class="notice">No observations match this query.</p>' if not rows else ""
             chart_html[name] = (f'<figure><div class="viz" data-chart="{name}">'
                                 f'{variants["light"][0]}{variants["dark"][0]}</div>{empty}'
                                 f'<figcaption>{variants["light"][1]}{variants["dark"][1]}</figcaption></figure>' +
-                                workings(config["queries"][query], csv_links[query]))
-        md = MarkdownIt("commonmark", {"html": False}).enable("table")
-        tokens = md.parse(body)
-        # Resolve whole paragraphs, leaving code fences and inline code literal.
-        for index, token in enumerate(tokens):
-            if token.type != "inline" or not REFERENCE.fullmatch(token.content.strip()):
-                continue
-            if tokens[index - 1].type != "paragraph_open":
-                continue
-            kind, name = REFERENCE.fullmatch(token.content.strip()).groups()
+                                workings(queries[query], csv_links[query]))
+        for index, kind, name in found:
             if kind == "chart":
-                if name not in chart_html:
-                    raise ValueError(f"Unknown chart reference: {name}")
                 replacement = chart_html[name]
             else:
-                if name not in results:
-                    raise ValueError(f"Unknown table reference: {name}")
-                replacement = table_html(*results[name]) + workings(config["queries"][name], csv_links[name])
+                query, columns = table_settings(name, tables, queries)
+                replacement = (table_html(*results[query], columns, name) +
+                               workings(queries[query], csv_links[query]))
+            token = tokens[index]
             tokens[index - 1].hidden = tokens[index + 1].hidden = True
             token.type, token.tag, token.content, token.children = "html_block", "", replacement, None
         rendered = md.renderer.render(tokens, md.options, {})
@@ -389,12 +584,44 @@ def build(report: Path, output: Path, overrides: dict) -> Path:
     return output
 
 
+def watched_files(report: Path, previous: set) -> set:
+    """The report, its library files, sources and evidence; falls back to the last good set."""
+    report = report.resolve()
+    try:
+        config, _ = parse_report(report.read_text(encoding="utf-8"))
+        config, definitions = compose_report(config, report.parent)
+    except (OSError, ValueError, yaml.YAMLError):
+        return previous | {report}
+    paths = {report} | {Path(item["path"]) for item in definitions}
+    paths |= {(report.parent / source["path"]).resolve() for source in config["sources"].values()
+              if isinstance(source, dict) and isinstance(source.get("path"), str)}
+    paths |= {Path(path) for path in config.get("evidence", [])}
+    return paths
+
+
+def state(paths: set) -> dict:
+    snapshot = {}
+    for path in paths:
+        try:
+            stat = path.stat()
+            snapshot[path] = (stat.st_mtime_ns, stat.st_size)
+        except OSError:
+            snapshot[path] = None
+    return snapshot
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("report", type=Path)
     parser.add_argument("--output", type=Path, help="HTML output file; defaults to the report's name with an .html extension")
-    parser.add_argument("--param", action="append", default=[], metavar="NAME=VALUE")
+    parser.add_argument("--param", action="append", default=[], metavar="NAME=VALUE",
+                        help="override a declared parameter; list parameters take comma-separated values")
+    parser.add_argument("--watch", action="store_true",
+                        help="rebuild whenever the report, its library files, sources or evidence change")
+    parser.add_argument("--strict", action="store_true",
+                        help="treat unused charts, tables and parameters in the report as errors")
     args = parser.parse_args()
+    errors = (OSError, ValueError, KeyError, TypeError, yaml.YAMLError, duckdb.Error, UnusedDefinitionWarning)
     try:
         overrides = {}
         for assignment in args.param:
@@ -402,9 +629,47 @@ def main() -> None:
                 raise ValueError("--param requires NAME=VALUE")
             name, value = assignment.split("=", 1)
             overrides[name] = yaml.safe_load(value)
-        print(build(args.report, args.output or args.report.with_suffix(".html"), overrides))
-    except (OSError, ValueError, KeyError, TypeError, yaml.YAMLError, duckdb.Error) as error:
+    except (ValueError, yaml.YAMLError) as error:
         parser.exit(1, f"Report failed: {error}\n")
+    output = args.output or args.report.with_suffix(".html")
+
+    def run() -> bool:
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("error" if args.strict else "always", UnusedDefinitionWarning)
+            try:
+                print(build(args.report, output, overrides), flush=True)
+                ok = True
+            except errors as error:
+                print(f"Report failed: {error}", file=sys.stderr, flush=True)
+                ok = False
+        for warning in caught:
+            if issubclass(warning.category, UnusedDefinitionWarning):
+                print(f"Warning: {warning.message}", file=sys.stderr, flush=True)
+        return ok
+
+    if not args.watch:
+        if not run():
+            sys.exit(1)
+        return
+    files = set()
+    try:
+        while True:
+            run()
+            files = watched_files(args.report, files)
+            current = state(files)
+            print(f"Watching {len(files)} files; press Ctrl+C to stop", file=sys.stderr, flush=True)
+            while True:
+                time.sleep(0.5)
+                latest = state(files)
+                if latest != current:
+                    # Let editors and extract jobs finish writing before rebuilding.
+                    time.sleep(0.3)
+                    while (settled := state(files)) != latest:
+                        latest = settled
+                        time.sleep(0.3)
+                    break
+    except KeyboardInterrupt:
+        print("Stopped watching", file=sys.stderr)
 
 
 if __name__ == "__main__":
