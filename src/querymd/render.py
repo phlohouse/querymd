@@ -17,6 +17,7 @@ from pathlib import Path
 import re
 import sys
 import tempfile
+import urllib.parse
 import time
 import warnings
 
@@ -35,6 +36,10 @@ SCALARS = (str, int, float, bool, date, type(None))
 BUILT_IN_CHART_FIELDS = {"type", "x", "y", "series", "title", "subtitle", "x_label", "y_label", "y_format"}
 # Altair emits Vega-Lite 5 specs; build-time images and the browser bundle must compile them alike.
 VEGA_LITE = "5.20"
+# Characters left literal in percent-encoded data URLs; all are safe inside a double-quoted attribute.
+URL_SAFE = ",.-_:;/=+!*()~$@?' "
+# Above this many rows a vector fallback outweighs its chart; the print fallback becomes a PNG.
+STATIC_SVG_ROWS = 5_000
 GENERATOR = '<meta name="generator" content="markdown-report-v1">'
 COMPOSITE_CHART_KEYS = {"concat", "hconcat", "vconcat", "facet", "repeat"}
 # Interfere-inspired categorical colours stay consistent across light and dark charts.
@@ -239,8 +244,8 @@ def deep_merge(base: dict, override: dict) -> dict:
     return merged
 
 
-def vega_lite_spec(settings: dict, rows: list, *, dark: bool) -> dict:
-    """Wrap an authored Vega-Lite spec with the query's rows and the report theme."""
+def vega_lite_spec(settings: dict, rows: list) -> dict:
+    """Wrap an authored Vega-Lite spec with the query's rows; the theme is applied by `themed`."""
     spec = copy.deepcopy(mapping(settings["vega_lite"], "vega_lite"))
     mixed = BUILT_IN_CHART_FIELDS & settings.keys()
     if mixed:
@@ -260,7 +265,6 @@ def vega_lite_spec(settings: dict, rows: list, *, dark: bool) -> dict:
         raise ValueError("vega_lite specs cannot declare data; the chart's query supplies it")
     check(spec, True)
     spec["data"] = {"values": rows}
-    spec["config"] = deep_merge(theme(dark=dark), spec.get("config", {}))
     if not COMPOSITE_CHART_KEYS & spec.keys():
         spec.setdefault("width", 720)
         spec.setdefault("height", 300)
@@ -268,9 +272,20 @@ def vega_lite_spec(settings: dict, rows: list, *, dark: bool) -> dict:
     return spec
 
 
+def themed(spec: dict, *, dark: bool) -> dict:
+    """Apply the report theme under any config the spec sets itself."""
+    return spec | {"config": deep_merge(theme(dark=dark), spec.get("config", {}))}
+
+
 def chart_spec(settings: dict, columns: list, rows: list, *, dark: bool = False) -> dict:
+    """The complete, themed Vega-Lite spec for a chart, with its rows inline."""
+    return themed(chart_body(settings, columns, rows), dark=dark)
+
+
+def chart_body(settings: dict, columns: list, rows: list) -> dict:
+    """A chart's Vega-Lite spec with its rows inline and no theme."""
     if "vega_lite" in settings:
-        return vega_lite_spec(settings, rows, dark=dark)
+        return vega_lite_spec(settings, rows)
     kind = settings.get("type", "line")
     if kind not in {"line", "bar", "point"}:
         raise ValueError(f"Unsupported chart type: {kind}; use line, bar or point, or vega_lite")
@@ -317,7 +332,9 @@ def chart_spec(settings: dict, columns: list, rows: list, *, dark: bool = False)
         encoding["color"] = alt.value(PALETTE[0])
     spec = chart.encode(**encoding).properties(width=720, height=300,
         title=alt.TitleParams(settings.get("title", y), subtitle=settings.get("subtitle", ""))).to_dict()
-    spec["config"] = theme(dark=dark)
+    # Altair may hoist rows into named datasets; keep one inline copy that render() can swap for a reference.
+    spec.pop("datasets", None)
+    spec["data"] = {"values": rows}
     return spec
 
 
@@ -386,8 +403,12 @@ def table_html(columns: list, rows: list, settings: dict | None = None, name: st
 
 
 def download(name: str, mime: str, data: bytes, label: str) -> str:
-    encoded = base64.b64encode(data).decode("ascii")
-    return (f'<a href="data:{mime};base64,{encoded}" download="{html.escape(name, quote=True)}">'
+    if mime.startswith(("text/", "application/json")):
+        # Percent-encoding keeps CSV, JSON and Markdown close to their raw size; base64 adds a third.
+        href = f"data:{mime};charset=utf-8,{urllib.parse.quote(data, safe=URL_SAFE)}"
+    else:
+        href = f"data:{mime};base64,{base64.b64encode(data).decode('ascii')}"
+    return (f'<a href="{href}" download="{html.escape(name, quote=True)}">'
             f'{html.escape(label)}</a>')
 
 
@@ -549,30 +570,33 @@ def render(plan: Plan, results: Results) -> str:
                  for name, result in results.rows.items()}
     chart_html = {}
     specs = {}
-    dark_specs = {}
+    datasets = {}
     vl_convert.register_font_directory(str(ASSETS / "fonts"))
     # Only referenced charts are rendered; library charts a report does not use cost nothing.
     for name in plan.referenced_charts():
         settings = plan.charts[name]
         query = settings["query"]
         columns, rows = results.rows[query]
-        variants = {}
-        for theme_name, dark in [("light", False), ("dark", True)]:
-            try:
-                spec = chart_spec(settings, columns, rows, dark=dark)
-                png_bytes = vl_convert.vegalite_to_png(spec, vl_version=VEGA_LITE, scale=2)
-                svg = vl_convert.vegalite_to_svg(spec, vl_version=VEGA_LITE)
-            except ValueError as error:
-                raise chart_error(name, error) from error
-            (dark_specs if dark else specs)[name] = spec
-            png = download(f"{name}.png", "image/png", png_bytes, "PNG")
-            svg_link = download(f"{name}.svg", "image/svg+xml", svg.encode(), "SVG")
-            variants[theme_name] = (f'<div class="theme-{theme_name}">{svg}</div>',
-                                    f'<span class="theme-{theme_name}">{png} · {svg_link}</span>')
+        try:
+            body = chart_body(settings, columns, rows)
+            # One light static image is the print and no-JavaScript fallback; the browser draws the rest.
+            light = themed(body, dark=False)
+            if len(rows) <= STATIC_SVG_ROWS:
+                fallback = vl_convert.vegalite_to_svg(light, vl_version=VEGA_LITE)
+            else:
+                png = vl_convert.vegalite_to_png(light, vl_version=VEGA_LITE, scale=2)
+                fallback = (f'<img src="data:image/png;base64,{base64.b64encode(png).decode("ascii")}" '
+                            f'alt="{html.escape(str(body.get("title", name)), quote=True)}">')
+        except ValueError as error:
+            raise chart_error(name, error) from error
+        # Rows are stored once per query; charts reference them by name.
+        specs[name] = body | {"data": {"name": query}}
+        datasets[query] = rows
         empty = '<p class="notice">No observations match this query.</p>' if not rows else ""
-        chart_html[name] = (f'<figure><div class="viz" data-chart="{name}">'
-                            f'{variants["light"][0]}{variants["dark"][0]}</div>{empty}'
-                            f'<figcaption>{variants["light"][1]}{variants["dark"][1]}</figcaption></figure>' +
+        exports = ('<span class="exports" hidden>Download <button type="button" data-export="png">PNG</button> · '
+                   '<button type="button" data-export="svg">SVG</button></span>')
+        chart_html[name] = (f'<figure><div class="viz" data-chart="{name}">{fallback}</div>{empty}'
+                            f'<figcaption>{exports}</figcaption></figure>' +
                             workings(plan.queries[query], csv_links[query]))
     tokens = copy.copy(plan.tokens)
     for index, kind, name in plan.found:
@@ -612,14 +636,20 @@ def render(plan: Plan, results: Results) -> str:
                           for path in sorted((ASSETS / "fonts").glob("*-OFL.txt")))
     data_links = " · ".join(csv_links.values())
     script = (ASSETS / "report.js").read_text(encoding="utf-8")
-    spec_json = json.dumps(specs).replace("<", "\\u003c")
-    dark_spec_json = json.dumps(dark_specs).replace("<", "\\u003c")
+
+    def embedded(value: object) -> str:
+        return json.dumps(value, separators=(",", ":")).replace("<", "\\u003c")
+
     title = html.escape(str(plan.config.get("title", plan.path.stem)))
     vega_script = ""
     if specs:
         bundle = vl_convert.javascript_bundle(vl_version=VEGA_LITE)
-        encoded = base64.b64encode(bundle.encode()).decode("ascii")
-        vega_script = f'<script src="data:text/javascript;base64,{encoded}"></script>'
+        if re.search(r"</script|<!--", bundle, re.I):
+            # Cannot appear inline without ending the element early; base64 is the safe fallback.
+            encoded = base64.b64encode(bundle.encode()).decode("ascii")
+            vega_script = f'<script src="data:text/javascript;base64,{encoded}"></script>'
+        else:
+            vega_script = f"<script>{bundle}</script>"
     return (f'<!doctype html><html lang="en"><head><meta charset="utf-8">'
             f'<meta name="viewport" content="width=device-width,initial-scale=1">'
             f'{GENERATOR}<title>{title}</title><style>{css}</style></head><body><main>'
@@ -627,8 +657,10 @@ def render(plan: Plan, results: Results) -> str:
             f'{provenance_link} · {definition_link} · {resolved_link}'
             f'<details><summary>Data and font licenses</summary>{data_links}<p>{licenses}</p></details>'
             '</footer></main>'
-            f'<script type="application/json" id="chart-specs">{spec_json}</script>'
-            f'<script type="application/json" id="chart-dark-specs">{dark_spec_json}</script>'
+            f'<script type="application/json" id="chart-specs">{embedded(specs)}</script>'
+            f'<script type="application/json" id="chart-data">{embedded(datasets)}</script>'
+            '<script type="application/json" id="chart-themes">'
+            f'{embedded({"light": theme(dark=False), "dark": theme(dark=True)})}</script>'
             f'{vega_script}<script>{script}</script></body></html>')
 
 

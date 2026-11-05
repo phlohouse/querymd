@@ -76,5 +76,6 @@ prevents package downloads. The default appearance uses locally bundled Inter Va
 and Departure Mono fonts with their licenses. Vega renders the charts with an
 Interfere-inspired categorical palette. The same series colours appear in light and dark modes;
 backgrounds, labels, and grid lines follow the system colour scheme, including live changes.
-PNG and SVG downloads match the displayed theme;
-static fallbacks also include both themes. Print uses the light version.
+PNG and SVG downloads are drawn in the browser and match the displayed theme.
+Each query's rows are stored once, however many charts use them. A light static SVG of each
+chart is the fallback without JavaScript and the version used for printing.

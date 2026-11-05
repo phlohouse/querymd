@@ -2,6 +2,7 @@
 
 import base64
 import csv
+import html
 import importlib.util
 import io
 import json
@@ -12,6 +13,7 @@ import sys
 import tempfile
 import time
 import unittest
+import urllib.parse
 import warnings
 
 if any(importlib.util.find_spec(name) is None for name in ["querymd", "duckdb", "altair", "vl_convert", "yaml", "markdown_it"]):
@@ -25,11 +27,20 @@ import querymd.render as reporter
 
 
 def attachment(page: Path, name: str) -> bytes:
-    match = re.search(r'href="data:[^"]*;base64,([^\"]*)" download="' + re.escape(name) + '"',
+    match = re.search(r'href="data:[^",]*?(;base64)?,([^"]*)" download="' + re.escape(name) + '"',
                       page.read_text(encoding="utf-8"))
     if not match:
         raise AssertionError(f"Missing embedded download: {name}")
-    return base64.b64decode(match[1])
+    if match[1]:
+        return base64.b64decode(match[2])
+    return urllib.parse.unquote_to_bytes(html.unescape(match[2]))
+
+
+def embedded(page: Path, element_id: str) -> object:
+    match = re.search(f'id="{element_id}">(.*?)</script>', page.read_text(encoding="utf-8"))
+    if not match:
+        raise AssertionError(f"Missing embedded JSON: {element_id}")
+    return json.loads(match[1])
 
 
 class ReportTest(unittest.TestCase):
@@ -83,9 +94,13 @@ class ReportTest(unittest.TestCase):
         self.assertIn("Query and data", content)
         self.assertNotIn("has not been reviewed", content)
         self.assertNotIn("{{ chart:", content)
-        self.assertIn('src="data:text/javascript;base64,', content)
+        self.assertNotIn('src="data:text/javascript;base64,', content)
+        self.assertIn("vegaEmbed", content)
         self.assertIn('url("data:font/woff2;base64,', content)
-        self.assertTrue(attachment(page, "errors.png").startswith(b"\x89PNG"))
+        self.assertIn('data-export="png"', content)
+        self.assertEqual(embedded(page, "chart-specs")["errors"]["data"], {"name": "channels"})
+        self.assertEqual(len(embedded(page, "chart-data")["channels"]), 2)
+        self.assertEqual(content.split("</main>")[0].count("<svg"), 1)
         self.assertEqual({path.name for path in self.root.iterdir()}, {"report.md", "events.csv", "report.html"})
         rows = list(csv.DictReader(io.StringIO(attachment(page, "channels.csv").decode())))
         self.assertEqual(rows[0]["error_pct"], "20.0")
@@ -233,15 +248,17 @@ class ReportTest(unittest.TestCase):
         self.config["charts"]["layered"] = {"query": "channels", "vega_lite": layered}
         self.write_report("{{ chart:errors }}\n\n{{ chart:layered }}\n")
         page = reporter.build(self.report, self.output, {})
-        self.assertTrue(attachment(page, "layered.png").startswith(b"\x89PNG"))
-        specs = json.loads(re.search(r'id="chart-specs">(.*?)</script>', page.read_text(encoding="utf-8"))[1])
-        dark = json.loads(re.search(r'id="chart-dark-specs">(.*?)</script>', page.read_text(encoding="utf-8"))[1])
-        spec = specs["layered"]
-        self.assertEqual([row["channel"] for row in spec["data"]["values"]], [1, 2])
-        self.assertEqual(spec["config"]["axis"]["labelFontSize"], 13)
-        self.assertEqual(spec["config"]["axis"]["gridColor"], "#e8e8e8")
-        self.assertEqual(dark["layered"]["config"]["background"], "#1B1B1B")
+        spec = embedded(page, "chart-specs")["layered"]
+        datasets = embedded(page, "chart-data")
+        self.assertEqual(spec["data"], {"name": "channels"})
+        self.assertEqual(list(datasets), ["channels"])
+        self.assertEqual([row["channel"] for row in datasets["channels"]], [1, 2])
+        self.assertEqual(spec["config"], {"axis": {"labelFontSize": 13}})
         self.assertEqual(spec["layer"], layered["layer"])
+        light = reporter.chart_spec(self.config["charts"]["layered"], [], datasets["channels"])
+        self.assertEqual(light["config"]["axis"]["labelFontSize"], 13)
+        self.assertEqual(light["config"]["axis"]["gridColor"], "#e8e8e8")
+        self.assertEqual(embedded(page, "chart-themes")["dark"]["background"], "#1B1B1B")
 
         for bad, message in [({"data": {"url": "x.csv"}, "mark": "bar"}, "cannot declare data"),
                              ({"layer": [{"data": {"url": "https://example.com/x.csv"}, "mark": "bar"}]},
@@ -253,14 +270,31 @@ class ReportTest(unittest.TestCase):
         self.config["charts"]["layered"]["vega_lite"] = {"mark": "nonsense"}
         del self.config["charts"]["errors"]
         self.write_report("{{ chart:layered }}\n")
-        with self.assertRaisesRegex(ValueError, "Chart layered: Vega-Lite to PNG conversion failed"):
+        with self.assertRaisesRegex(ValueError, "Chart layered: Vega-Lite to SVG conversion failed"):
             reporter.build(self.report, self.output, {})
 
     def test_static_and_interactive_charts_share_one_vega_lite_version(self):
         self.write_report()
         content = reporter.build(self.report, self.output, {}).read_text(encoding="utf-8")
-        bundle = base64.b64decode(re.search(r'<script src="data:text/javascript;base64,([^"]+)', content)[1]).decode()
+        bundle = content
         self.assertRegex(bundle, r'"' + re.escape(reporter.VEGA_LITE) + r'\.\d+"')
+
+    def test_large_charts_fall_back_to_png_and_text_downloads_are_percent_encoded(self):
+        (self.root / "events.csv").write_text(
+            "group_id,channel,responses,errors\n" + "".join(f"A,{i},{i % 7},1\n" for i in range(1, 5002)),
+            encoding="utf-8")
+        self.config["queries"]["channels"] = ("SELECT channel, responses, errors, 'a \"quoted\" & <tagged> 100%' AS note "
+                                              "FROM events WHERE group_id = $group_id ORDER BY channel")
+        self.config["charts"]["errors"] = {"query": "channels", "type": "point", "x": "channel:Q", "y": "responses:Q"}
+        self.write_report("{{ chart:errors }}\n")
+        page = reporter.build(self.report, self.output, {})
+        content = page.read_text(encoding="utf-8")
+        self.assertIn('<img src="data:image/png;base64,', content)
+        self.assertNotIn("<svg", content.split("</main>")[0])
+        self.assertIn('href="data:text/csv;charset=utf-8,channel,responses', content)
+        rows = list(csv.DictReader(io.StringIO(attachment(page, "channels.csv").decode())))
+        self.assertEqual(len(rows), 5001)
+        self.assertEqual(rows[0]["note"], 'a "quoted" & <tagged> 100%')
 
     def test_list_parameters_bind_as_lists(self):
         self.config["parameters"] = {"groups": ["A"]}
@@ -334,9 +368,9 @@ class ReportTest(unittest.TestCase):
         self.assertIn("Chart forgotten", messages[0])
         self.assertIn("Parameter unused", messages[1])
         content = page.read_text(encoding="utf-8")
-        self.assertIn('download="errors.png"', content)
-        self.assertNotIn('download="forgotten.png"', content)
-        self.assertNotIn('download="library_only.png"', content)
+        self.assertIn('data-chart="errors"', content)
+        self.assertNotIn('data-chart="forgotten"', content)
+        self.assertNotIn('data-chart="library_only"', content)
 
         previous = page.read_bytes()
         with warnings.catch_warnings():
