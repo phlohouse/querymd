@@ -7,8 +7,10 @@ import csv
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from decimal import Decimal
+import glob
 import hashlib
 import html
+import importlib
 import importlib.metadata
 import io
 import json
@@ -35,6 +37,9 @@ REFERENCE = re.compile(r"\{\{\s*(chart|table):([a-zA-Z_][a-zA-Z0-9_]*)\s*\}\}")
 ASSETS = Path(__file__).parent / "assets"
 SCHEMA = Path(__file__).parent / "report.schema.json"
 DEFINITIONS = ("sources", "queries", "charts", "tables", "parameters")
+FILE_SOURCES = {"csv", "parquet", "json"}
+SOURCE_TYPES = FILE_SOURCES | {"duckdb", "iceberg"}
+GLOB_CHARACTERS = re.compile(r"[*?\[]")
 SCALARS = (str, int, float, bool, date, type(None))
 BUILT_IN_CHART_FIELDS = {
     "type", "x", "y", "series", "title", "subtitle", "x_label", "y_label", "y_format", "y_lower", "y_upper",
@@ -210,6 +215,72 @@ def fingerprint(path: Path, *, hash_content: bool) -> dict:
     return record
 
 
+def iceberg_metadata(path: Path) -> Path:
+    """The metadata file an Iceberg source reads, which pins one snapshot of the table."""
+    if path.is_file():
+        if not path.name.endswith(".metadata.json"):
+            raise ValueError(f"Iceberg path must be a table directory or a .metadata.json file: {path}")
+        return path
+    hint = path / "metadata" / "version-hint.text"
+    if not hint.is_file():
+        raise ValueError(f"Iceberg table {path} has no metadata/version-hint.text; set path to a specific "
+                         "metadata/*.metadata.json file, which also pins the snapshot the report reads")
+    version = hint.read_text(encoding="utf-8").strip()
+    metadata = path / "metadata" / (version if version.endswith(".metadata.json") else f"v{version}.metadata.json")
+    return metadata.resolve(strict=True)
+
+
+def source_files(source: dict, base: Path) -> list[Path]:
+    """The files a source reads: every match of a glob pattern, or the metadata file of an Iceberg table."""
+    text = source["path"]
+    if source.get("type") in FILE_SOURCES and GLOB_CHARACTERS.search(text):
+        pattern = text if Path(text).is_absolute() else str(base / text)
+        matches = sorted({Path(match).resolve() for match in glob.glob(pattern, recursive=True)
+                          if Path(match).is_file()})
+        if not matches:
+            raise ValueError(f"No files match {text}")
+        return matches
+    path = (base / text).resolve(strict=True)
+    return [iceberg_metadata(path)] if source.get("type") == "iceberg" else [path]
+
+
+def load_extension(connection: duckdb.DuckDBPyConnection, name: str) -> None:
+    """Load a DuckDB extension from its PyPI package when installed, else from DuckDB's own repository."""
+    try:
+        package = importlib.import_module(f"duckdb_extension_{name}")
+    except ImportError:
+        package = None
+    if package is not None:
+        binary = Path(package.__file__).parent / "extensions" / f"v{duckdb.__version__}" / f"{name}.duckdb_extension"
+        if not binary.is_file():
+            installed = importlib.metadata.version(f"duckdb-extension-{name}")
+            raise ValueError(f"duckdb-extension-{name} {installed} does not match DuckDB {duckdb.__version__}; "
+                             f"install duckdb-extension-{name}=={duckdb.__version__}")
+        connection.execute(f"LOAD '{str(binary).replace(chr(39), chr(39) * 2)}'")
+        return
+    try:
+        connection.execute(f"LOAD {name}")
+    except duckdb.Error as error:
+        raise ValueError(f"Iceberg sources need DuckDB's {name} extension; install querymd[iceberg] "
+                         f"or run INSTALL {name} in DuckDB once ({error})") from error
+
+
+def source_record(source: dict, files: list[Path], kind: str) -> dict:
+    hashed = kind in FILE_SOURCES | {"iceberg"}
+    prints = [fingerprint(path, hash_content=hashed) for path in files]
+    if kind == "iceberg":
+        metadata = json.loads(files[0].read_text(encoding="utf-8"))
+        return prints[0] | {"type": kind, "table": metadata.get("location"),
+                            "snapshot_id": metadata.get("current-snapshot-id")}
+    if len(files) == 1 and not GLOB_CHARACTERS.search(source["path"]):
+        return prints[0] | {"type": kind}
+    return {"type": kind, "pattern": source["path"], "files": prints}
+
+
+def record_paths(record: dict) -> list[Path]:
+    return [Path(item["path"]) for item in record.get("files", [record])]
+
+
 def load_sources(connection: duckdb.DuckDBPyConnection, sources: dict, base: Path) -> dict:
     records = {}
     for name, source in sources.items():
@@ -217,19 +288,31 @@ def load_sources(connection: duckdb.DuckDBPyConnection, sources: dict, base: Pat
         source = mapping(source, f"Source {name}")
         if "path" not in source:
             raise ValueError(f"Source {name}: missing required field path")
-        path = (base / source["path"]).resolve(strict=True)
-        if source.get("type") not in {"csv", "duckdb"}:
-            raise ValueError(f"Source {name}: type must be csv or duckdb")
-        before = fingerprint(path, hash_content=source["type"] == "csv")
-        if source["type"] == "csv":
-            connection.read_csv(str(path), header=True).create(name)
+        kind = source.get("type")
+        if kind not in SOURCE_TYPES:
+            raise ValueError(f"Source {name}: type must be one of {', '.join(sorted(SOURCE_TYPES))}")
+        files = source_files(source, base)
+        before = source_record(source, files, kind)
+        paths = [str(path) for path in files]
+        # Every source is read into memory before external access is switched off below.
+        if kind == "csv":
+            connection.read_csv(paths, header=True).create(name)
+        elif kind == "parquet":
+            connection.read_parquet(paths).create(name)
+        elif kind == "json":
+            connection.read_json(paths).create(name)
+        elif kind == "iceberg":
+            load_extension(connection, "avro")
+            load_extension(connection, "iceberg")
+            connection.execute(f'CREATE TABLE "{name}" AS SELECT * FROM iceberg_scan($metadata)',
+                               {"metadata": paths[0]})
         else:
             # ATTACH does not support bound paths; escape the SQL literal and validate the alias.
-            literal = str(path).replace("'", "''")
+            literal = paths[0].replace("'", "''")
             connection.execute(f'ATTACH \'{literal}\' AS "{name}" (READ_ONLY)')
-        if before != fingerprint(path, hash_content=source["type"] == "csv"):
-            raise ValueError(f"Source changed while loading: {path}")
-        records[name] = before | {"type": source["type"]}
+        if before != source_record(source, files, kind):
+            raise ValueError(f"Source changed while loading: {source['path']}")
+        records[name] = before
     connection.execute("SET enable_external_access = false")
     connection.execute("SET lock_configuration = true")
     return records
@@ -809,7 +892,7 @@ def build(report: Path, output: Path, overrides: dict) -> Path:
     plan = resolve(report, overrides)
     results = execute(plan)
     for record in [*results.sources.values(), *results.evidence]:
-        if Path(record["path"]) == output:
+        if output in record_paths(record):
             raise ValueError("Output must not replace an input source or evidence file")
     warn_unused(plan, results)
     page = render(plan, results)
@@ -853,8 +936,17 @@ def watched_files(report: Path, previous: set) -> set:
     except (OSError, ValueError, yaml.YAMLError):
         return previous | {report}
     paths = {report} | {Path(item["path"]) for item in definitions}
-    paths |= {(report.parent / source["path"]).resolve() for source in config["sources"].values()
-              if isinstance(source, dict) and isinstance(source.get("path"), str)}
+    for source in config["sources"].values():
+        if isinstance(source, dict) and isinstance(source.get("path"), str):
+            hint = (report.parent / source["path"]) / "metadata" / "version-hint.text"
+            if source.get("type") == "iceberg" and hint.is_file():
+                # A new snapshot moves the hint, not the metadata file it pointed to.
+                paths.add(hint.resolve())
+            try:
+                paths |= set(source_files(source, report.parent))
+            except (OSError, ValueError):
+                # A pattern with no matches yet, or a missing file: watch the literal path.
+                paths.add((report.parent / source["path"]).resolve())
     paths |= {Path(path) for path in config.get("evidence", [])}
     return paths
 

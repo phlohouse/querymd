@@ -49,8 +49,8 @@ server, start a library file with:
 
 ## Use your own data
 
-Create a Markdown report with a top fenced `report` YAML block. Declare CSV or read-only
-DuckDB sources in that report. Include reusable query and chart definitions from any directory.
+Create a Markdown report with a top fenced `report` YAML block. Declare CSV, Parquet, JSON,
+read-only DuckDB, or Iceberg sources in that report (Iceberg needs `uv sync --extra iceberg`). Include reusable query and chart definitions from any directory.
 Library files describe queries and charts against named sources; reports supply the data paths.
 
 For an existing report outside this folder:

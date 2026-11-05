@@ -54,7 +54,24 @@ the type of the default's first item, or as YAML when the default list is empty.
 becomes a one-item list, and an empty value (`--param batches=`) an empty list. YAML list syntax
 also works: `--param 'batches=[B003, B004]'`.
 
-Named CSV sources become tables. DuckDB sources attach read-only databases; for example:
+## Sources
+
+Each source becomes a table named after it, except DuckDB sources, which attach a read-only
+database under that name. The types are:
+
+| `type` | `path` | Notes |
+|---|---|---|
+| `csv` | a file or glob pattern | Header row required. |
+| `parquet` | a file or glob pattern | `data/**/*.parquet` reads a partitioned dataset. |
+| `json` | a file or glob pattern | Newline-delimited JSON or a JSON array of objects. |
+| `duckdb` | a database file | Attached read-only; query `name.schema.table`. |
+| `iceberg` | a `.metadata.json` file, or a table directory | See below. |
+
+A glob pattern must match at least one file. `**` matches any depth. Matching files are read
+together as one table and must share their columns. Every source is read into memory when the
+report builds, before SQL loses access to files.
+
+For example:
 
 ```yaml
 sources:
@@ -66,8 +83,36 @@ queries:
     SELECT * FROM history.main.measurements LIMIT 20
 ```
 
-The database example assumes a `measurements` table. CSV and DuckDB sources can be combined
-in one query. This version supports local sources. Extract data from external systems before
+The database example assumes a `measurements` table. Sources of any type can be combined
+in one query.
+
+### Iceberg tables
+
+An Iceberg source reads one snapshot of a table. Point `path` at a metadata file to pin the
+snapshot the report reads; a later commit to the table then does not change the report:
+
+```yaml
+sources:
+  runs:
+    type: iceberg
+    path: lakehouse/lab/runs/metadata/00012-6b0c3f4e-2d1a-4b5e-9f7a-1c2d3e4f5a6b.metadata.json
+```
+
+A table directory also works when it has a `metadata/version-hint.text` (as Hadoop-style
+catalogs write); the report then reads whichever snapshot the hint names when it builds, and
+`--watch` rebuilds when the hint moves. Catalog-managed tables (REST, Glue, SQL catalogs) don't
+keep a hint, so use the metadata file their catalog reports as current.
+
+Iceberg sources need DuckDB's `iceberg` extension. Install the extra, which ships the extension
+as a Python package so builds need no network:
+
+```bash
+uv sync --extra iceberg      # or: pip install 'querymd[iceberg]'
+```
+
+Without it, querymd falls back to `LOAD iceberg`, which DuckDB installs from its extension
+repository on first use. The extension packages pin an exact DuckDB version, so installing the
+extra may move DuckDB to the matching release. This version supports local sources. Extract data from external systems before
 rendering; the framework does not run ingestion tools or refresh source files.
 
 Queries contain one `SELECT`, including CTEs. Once declared sources are loaded, SQL cannot
@@ -166,9 +211,12 @@ A failed build preserves the previous report. The authored Markdown and source f
 
 The embedded `provenance.json` download records parameters, queries, source paths and metadata, evidence and library hashes,
 dependency versions, the renderer hash (covering the renderer module and its CSS, JavaScript and fonts,
-with a per-file breakdown), and the report-definition hash. CSV files receive
-SHA-256 hashes. DuckDB files use size and modification time to avoid hashing multi-gigabyte
-databases; that is a change indicator, not a content-integrity guarantee. Optional `evidence`
+with a per-file breakdown), and the report-definition hash. CSV, Parquet and JSON files receive
+SHA-256 hashes, one per file for glob patterns along with the pattern itself. Iceberg sources
+record the metadata file's hash, the table location and the snapshot ID; Iceberg data files are
+immutable once written, so the metadata file identifies the data. DuckDB files use size and
+modification time to avoid hashing multi-gigabyte databases; that is a change indicator, not a
+content-integrity guarantee. Optional `evidence`
 paths capture supporting input manifests or extractor version files.
 
 When `SOURCE_DATE_EPOCH` is set, `built_at` uses it instead of the clock, so the same inputs build

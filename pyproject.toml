@@ -17,8 +17,12 @@ dependencies = [
   "jsonschema>=4.18,<5",
 ]
 
+[project.optional-dependencies]
+# Iceberg sources load DuckDB's iceberg extension from these packages, so builds need no network.
+iceberg = ["duckdb-extension-iceberg>=1.5,<2", "duckdb-extension-avro>=1.5,<2"]
+
 [dependency-groups]
-dev = ["ruff>=0.16"]
+dev = ["ruff>=0.16", "pyiceberg[sql-sqlite]>=0.9", "pyarrow>=18"]
 
 [project.scripts]
 querymd = "querymd.render:main"
