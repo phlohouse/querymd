@@ -33,6 +33,9 @@ import yaml
 
 
 NAME = re.compile(r"[a-zA-Z_][a-zA-Z0-9_]*\Z")
+# Inline references: {{ value:query.column }} or {{ param:name }}, each with an optional `| format`.
+INLINE = re.compile(r"\{\{\s*(value|param):([a-zA-Z_][a-zA-Z0-9_]*)(?:\.([^\s|{}]+))?\s*"
+                    r"(?:\|\s*([^{}]*?)\s*)?\}\}")
 REFERENCE = re.compile(r"\{\{\s*(chart|table):([a-zA-Z_][a-zA-Z0-9_]*)\s*\}\}")
 ASSETS = Path(__file__).parent / "assets"
 SCHEMA = Path(__file__).parent / "report.schema.json"
@@ -541,6 +544,12 @@ def cell_text(value: object, spec: str | None, label: str) -> str:
     if value is None:
         return "—"
     if spec is not None:
+        if isinstance(value, str) and re.search(r"%[a-zA-Z]", spec):
+            # Query dates arrive as ISO text; strftime formats such as `%d %b %Y` apply to the date.
+            try:
+                value = datetime.fromisoformat(value)
+            except ValueError:
+                pass
         try:
             return format(value, spec)
         except (TypeError, ValueError) as error:
@@ -609,6 +618,53 @@ def references(tokens: list) -> list:
     return found
 
 
+def inline_references(tokens: list) -> list:
+    """Find `{{ value:query.column }}` and `{{ param:name }}` in text, leaving code literal."""
+    found = []
+    for token in tokens:
+        if token.type != "inline":
+            continue
+        for child in token.children or []:
+            if child.type == "text":
+                found.extend(INLINE.finditer(child.content))
+    return found
+
+
+def inline_text(match: re.Match, plan: "Plan", results: "Results") -> str:
+    """The formatted text for one inline reference."""
+    kind, name, column, spec = match.groups()
+    spec = spec or None
+    if kind == "param":
+        value = plan.parameters[name]
+        label = f"Parameter {name}"
+        if isinstance(value, list):
+            return ", ".join(cell_text(item, spec, label) for item in value)
+        return cell_text(value, spec, label)
+    columns, rows = results.rows[name]
+    label = f"Value {name}.{column}"
+    if column not in columns:
+        raise ValueError(f"{label}: query {name} has no column {column}; it returns {', '.join(columns)}")
+    if len(rows) != 1:
+        raise ValueError(f"{label}: query {name} returns {len(rows):,} rows; "
+                         "inline values need a query that returns exactly one row")
+    return cell_text(rows[0][column], spec, label)
+
+
+def substitute_inline(tokens: list, plan: "Plan", results: "Results") -> list:
+    """Copies of the tokens with inline references replaced by their formatted values."""
+    replaced = []
+    for token in tokens:
+        if token.type == "inline" and token.children and any(
+                child.type == "text" and INLINE.search(child.content) for child in token.children):
+            token = copy.copy(token)
+            token.children = [copy.copy(child) for child in token.children]
+            for child in token.children:
+                if child.type == "text":
+                    child.content = INLINE.sub(lambda match: inline_text(match, plan, results), child.content)
+        replaced.append(token)
+    return replaced
+
+
 @dataclass
 class Plan:
     """A resolved report: composed definitions, effective parameters and parsed Markdown."""
@@ -622,6 +678,7 @@ class Plan:
     markdown: MarkdownIt
     tokens: list
     found: list
+    inline: list
 
     @property
     def queries(self) -> dict:
@@ -670,7 +727,18 @@ def resolve(report: Path, overrides: dict) -> Plan:
         parameters[name] = parameter_value(name, overrides.get(name, default), default)
     markdown = MarkdownIt("commonmark", {"html": False}).enable("table")
     tokens = markdown.parse(body)
-    plan = Plan(report, text, body, config, definitions, local, parameters, markdown, tokens, references(tokens))
+    plan = Plan(report, text, body, config, definitions, local, parameters, markdown, tokens,
+                references(tokens), inline_references(tokens))
+    for match in plan.inline:
+        kind, name, column, _ = match.groups()
+        if kind == "param" and name not in parameters:
+            raise ValueError(f"Unknown parameter reference: {match[0]}")
+        if kind == "param" and column:
+            raise ValueError(f"Parameter references take no column: {match[0]}")
+        if kind == "value" and name not in config["queries"]:
+            raise ValueError(f"Unknown query in value reference: {match[0]}")
+        if kind == "value" and not column:
+            raise ValueError(f"Value references need a column, as in {{{{ value:{name}.column }}}}: {match[0]}")
     for name, sql in plan.queries.items():
         named(name)
         if not isinstance(sql, str):
@@ -718,8 +786,10 @@ def warn_unused(plan: Plan, results: Results) -> None:
         for name in sorted(plan.local[kind + "s"] - {name for k, name in plan.referenced if k == kind}):
             warnings.warn(f"{kind.capitalize()} {name} is defined in the report but never referenced; "
                           f"add {{{{ {kind}:{name} }}}} or remove it", UnusedDefinitionWarning, stacklevel=3)
-    for name in sorted(plan.local["parameters"] - results.used_parameters):
-        warnings.warn(f"Parameter {name} is defined in the report but no query uses ${name}",
+    mentioned = {match[2] for match in plan.inline if match[1] == "param"}
+    for name in sorted(plan.local["parameters"] - results.used_parameters - mentioned):
+        warnings.warn(f"Parameter {name} is defined in the report but neither a query (${name}) "
+                      f"nor the text ({{{{ param:{name} }}}}) uses it",
                       UnusedDefinitionWarning, stacklevel=3)
 
 
@@ -807,7 +877,7 @@ def render(plan: Plan, results: Results) -> str:
         chart_html[name] = (f'<figure><div class="viz" data-chart="{name}">{fallback}</div>{empty}'
                             f'<figcaption>{exports}</figcaption></figure>' +
                             workings(plan.queries[query], csv_links[query]))
-    tokens = copy.copy(plan.tokens)
+    tokens = substitute_inline(plan.tokens, plan, results)
     for index, kind, name in plan.found:
         if kind == "chart":
             replacement = chart_html[name]
@@ -923,8 +993,11 @@ def check(report: Path, overrides: dict) -> dict:
     for name in sorted(set(plan.tables) | {name for kind, name in plan.referenced if kind == "table"}):
         query, columns, limit = table_settings(name, plan.tables, plan.queries)
         table_html(*results.rows[query], columns, name, limit)
+    for match in plan.inline:
+        inline_text(match, plan, results)
     return {"queries": len(plan.queries), "rows": sum(len(rows) for _, rows in results.rows.values()),
-            "charts": len(plan.charts), "tables": len(plan.tables), "references": len(plan.found)}
+            "charts": len(plan.charts), "tables": len(plan.tables), "references": len(plan.found),
+            "values": len(plan.inline)}
 
 
 def watched_files(report: Path, previous: set) -> set:
@@ -1016,7 +1089,7 @@ def check_main(arguments: list) -> None:
     if not run_with_warnings(action, strict=args.strict, failure="Check failed"):
         sys.exit(1)
     print(f"OK: {summary['queries']} queries ({summary['rows']:,} rows), {summary['charts']} charts, "
-          f"{summary['tables']} tables, {summary['references']} references")
+          f"{summary['tables']} tables, {summary['references']} references, {summary['values']} inline values")
 
 
 def main() -> None:

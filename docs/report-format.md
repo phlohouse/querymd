@@ -192,6 +192,26 @@ with its own query. Formats use Python's format specification, which matches the
 value stops the build. Formatting changes only the HTML table; the CSV download keeps the
 raw values.
 
+## Values in the text
+
+Quote a query result or a parameter anywhere in the Markdown, including headings, lists and
+table cells, so written conclusions come from the same snapshot as the charts:
+
+```markdown
+Mean yield was {{ value:summary.mean_yield | .1% }} across {{ value:summary.runs }} batches
+({{ param:batches }}), the latest started on {{ value:summary.latest | %d %b %Y }}.
+```
+
+`{{ value:query.column }}` reads one column of a query that returns exactly one row; any other
+row count stops the build, so aggregate in SQL. `{{ param:name }}` shows a parameter's value,
+with list items separated by commas. After `|`, an optional format uses the same Python format
+specification as table columns; `%`-style date formats such as `%d %B %Y` apply to dates and
+timestamps, which also works in table column formats. Null values show as `—`. Inside a
+Markdown table, write the separator as `\|`. References inside code remain literal.
+
+A parameter used only in the text counts as used, so it does not trigger an unused-parameter
+warning. `querymd check` resolves every inline reference.
+
 ## Composition
 
 Place `{{ chart:name }}` or `{{ table:name }}` on a separate paragraph in the Markdown
