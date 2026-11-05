@@ -7,6 +7,7 @@ import html
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -112,6 +113,29 @@ class ReportTest(unittest.TestCase):
         reporter.build(self.report, self.output, {"group_id": "A' OR 1=1 --"})
         self.assertEqual(list(csv.DictReader(io.StringIO(attachment(page, "channels.csv").decode()))), [])
         self.assertIn("No observations", page.read_text(encoding="utf-8"))
+
+    def test_source_date_epoch_gives_identical_bytes_and_renderer_hash_covers_assets(self):
+        self.write_report()
+        environment = {**os.environ, "SOURCE_DATE_EPOCH": "1767225600"}
+        command = [sys.executable, "-m", "querymd", str(self.report)]
+        subprocess.run(command, env=environment, check=True, capture_output=True)
+        first = self.output.read_bytes()
+        subprocess.run(command, env=environment, check=True, capture_output=True)
+        self.assertEqual(first, self.output.read_bytes())
+        provenance = json.loads(attachment(self.output, "provenance.json"))
+        self.assertEqual(provenance["built_at"], "2026-01-01T00:00:00+00:00")
+        self.assertEqual(provenance["generator"], "querymd-v1")
+        self.assertIn("assets/report.js", provenance["renderer_files"])
+        self.assertIn("assets/report.css", provenance["renderer_files"])
+        self.assertEqual(provenance["renderer_sha256"], reporter.renderer_digest()["sha256"])
+        bad = subprocess.run(command, env={**environment, "SOURCE_DATE_EPOCH": "soon"}, capture_output=True, text=True)
+        self.assertIn("SOURCE_DATE_EPOCH", bad.stderr)
+
+    def test_reports_from_before_the_generator_rename_can_be_replaced(self):
+        self.write_report()
+        self.output.write_text('<!doctype html><meta name="generator" content="markdown-report-v1">', encoding="utf-8")
+        reporter.build(self.report, self.output, {})
+        self.assertIn('content="querymd-v1"', self.output.read_text(encoding="utf-8"))
 
     def test_failure_preserves_previous_report_and_authored_text(self):
         self.write_report()
