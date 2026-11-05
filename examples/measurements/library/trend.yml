@@ -1,0 +1,15 @@
+queries:
+  trend: |
+    SELECT day, series, value
+    FROM measurements
+    WHERE series = $series
+    ORDER BY day
+charts:
+  trend:
+    query: trend
+    type: line
+    title: Measurements over time
+    x: day:T
+    y: value:Q
+    x_label: Day
+    y_label: Measured value

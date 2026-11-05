@@ -1,0 +1,71 @@
+# QueryMD
+
+Build a report from Markdown, SQL queries, and reusable chart definitions.
+The output is one standalone HTML file with interactive charts, fonts, styles, data
+downloads, and provenance embedded. It needs no network connection or supporting files.
+
+## Run the example
+
+From this folder:
+
+```bash
+uv run querymd examples/measurements/report.md
+```
+
+Open `examples/measurements/report.html`. The example uses invented measurements.
+It uses only the included CSV and query library.
+
+To select another series:
+
+```bash
+uv run querymd examples/measurements/report.md --param series=beta
+```
+
+## Use your own data
+
+Create a Markdown report with a top fenced `report` YAML block. Declare CSV or read-only
+DuckDB sources in that report. Include reusable query and chart definitions from any directory.
+Library files describe queries and charts against named sources; reports supply the data paths.
+
+For an existing report outside this folder:
+
+```bash
+uv run --project /path/to/querymd querymd /path/to/your/report.md
+```
+
+The HTML file goes beside the Markdown. Use `--output /path/to/output.html` to change it.
+Paths inside reports resolve relative to the report file, regardless of the working directory.
+The **Resolved definition** download includes imported definitions with overrides applied.
+
+The [report format reference](docs/report-format.md) describes sources, parameters, charts,
+composition, and overrides. Python callers use `querymd.render.build(report, output, overrides)`.
+
+## Reference from another project
+
+This package is installable from a local path. A uv project can reference it with:
+
+```toml
+[project]
+dependencies = ["querymd"]
+
+[tool.uv.sources]
+querymd = { path = "../querymd", editable = true }
+```
+
+Then `uv run querymd path/to/report.md` uses the local framework.
+The package contains the renderer and its assets. It contains no project data or query libraries.
+
+## Validate locally
+
+```bash
+uv run python -m unittest discover -s tests -v
+uv build --wheel --out-dir /tmp/querymd-dist
+```
+
+Dependencies are declared in `pyproject.toml`. After installation, `uv run --offline`
+prevents package downloads. The default appearance uses locally bundled Inter Variable
+and Departure Mono fonts with their licenses. Vega renders the charts with an
+Interfere-inspired categorical palette. The same series colours appear in light and dark modes;
+backgrounds, labels, and grid lines follow the system colour scheme, including live changes.
+PNG and SVG downloads match the displayed theme;
+static fallbacks also include both themes. Print uses the light version.

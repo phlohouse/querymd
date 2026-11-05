@@ -1,0 +1,34 @@
+[build-system]
+requires = ["setuptools==80.9.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "querymd"
+version = "0.1.0"
+description = "Composable SQL and Markdown reports in one standalone HTML file"
+readme = "README.md"
+requires-python = ">=3.12,<3.14"
+dependencies = [
+  "duckdb==1.5.6",
+  "altair==5.5.0",
+  "vl-convert-python==1.9.0.post1",
+  "PyYAML==6.0.3",
+  "markdown-it-py==4.2.0",
+]
+
+[project.scripts]
+querymd = "querymd.render:main"
+
+[project.urls]
+Repository = "https://github.com/phlohouse/querymd"
+
+[tool.setuptools]
+include-package-data = false
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["querymd"]
+namespaces = false
+
+[tool.setuptools.package-data]
+querymd = ["assets/*.css", "assets/*.js", "assets/fonts/*.woff2", "assets/fonts/*.ttf", "assets/fonts/*.txt", "assets/fonts/*.md"]
