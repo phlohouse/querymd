@@ -37,8 +37,8 @@ SCHEMA = Path(__file__).parent / "report.schema.json"
 DEFINITIONS = ("sources", "queries", "charts", "tables", "parameters")
 SCALARS = (str, int, float, bool, date, type(None))
 BUILT_IN_CHART_FIELDS = {"type", "x", "y", "series", "title", "subtitle", "x_label", "y_label", "y_format"}
-# Altair emits Vega-Lite 5 specs; build-time images and the browser bundle must compile them alike.
-VEGA_LITE = "5.20"
+# Build-time images and the browser bundle compile with the Vega-Lite version Altair emits.
+VEGA_LITE = ".".join(alt.SCHEMA_VERSION.lstrip("v").split(".")[:2])
 # Characters left literal in percent-encoded data URLs; all are safe inside a double-quoted attribute.
 URL_SAFE = ",.-_:;/=+!*()~$@?' "
 # Above this many rows a vector fallback outweighs its chart; the print fallback becomes a PNG.
@@ -324,7 +324,7 @@ def vega_lite_spec(settings: dict, rows: list) -> dict:
     if not COMPOSITE_CHART_KEYS & spec.keys():
         spec.setdefault("width", 720)
         spec.setdefault("height", 300)
-    spec.setdefault("$schema", "https://vega.github.io/schema/vega-lite/v5.json")
+    spec.setdefault("$schema", f"https://vega.github.io/schema/vega-lite/v{VEGA_LITE.split('.')[0]}.json")
     return spec
 
 
@@ -659,6 +659,9 @@ def render(plan: Plan, results: Results) -> str:
     chart_html = {}
     specs = {}
     datasets = {}
+    if VEGA_LITE not in vl_convert.get_vegalite_versions():
+        raise ValueError(f"Altair emits Vega-Lite {VEGA_LITE}, which this vl-convert-python cannot compile; "
+                         "upgrade vl-convert-python or pin an older altair")
     vl_convert.register_font_directory(str(ASSETS / "fonts"))
     # Only referenced charts are rendered; library charts a report does not use cost nothing.
     for name in plan.referenced_charts():
