@@ -30,6 +30,19 @@ uv run querymd examples/measurements/report.md --watch
 A failed rebuild prints the error, keeps the previous report, and keeps watching.
 Add `--strict` to fail on charts, tables, or parameters the report defines but never uses.
 
+To print a PDF alongside the HTML, for a document-management system or a batch record:
+
+```bash
+uv run querymd examples/measurements/report.md --pdf
+```
+
+The PDF goes next to the HTML unless you give a path (`--pdf out/review.pdf`). It uses the
+report's print layout, with a footer giving the title, snapshot hash and page numbers on every
+page. Paper is A4 unless you pass `--paper letter`. Printing needs Chrome, Chromium or Edge on
+Linux or macOS; querymd finds a common install, or set `QUERYMD_BROWSER` to the browser's path.
+No other dependency is needed. As with the HTML, querymd replaces only PDFs a browser printed,
+and `--watch` reprints after each rebuild.
+
 To validate a report without writing anything, for example in CI:
 
 ```bash

@@ -18,6 +18,9 @@ import math
 import os
 from pathlib import Path
 import re
+import select
+import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -1000,6 +1003,170 @@ def check(report: Path, overrides: dict) -> dict:
             "values": len(plan.inline)}
 
 
+BROWSERS = ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "chrome",
+            "microsoft-edge", "microsoft-edge-stable", "msedge"]
+BROWSER_PATHS = [
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    "/Applications/Chromium.app/Contents/MacOS/Chromium",
+    "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+    r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+    r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+    r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+]
+# Paper sizes in inches, as the DevTools protocol takes them.
+PAPER = {"a4": (8.27, 11.69), "letter": (8.5, 11.0)}
+
+
+def find_browser() -> str:
+    """Chrome, Chromium or Edge: QUERYMD_BROWSER if set, else the first one found."""
+    configured = os.environ.get("QUERYMD_BROWSER")
+    if configured:
+        if not (shutil.which(configured) or Path(configured).is_file()):
+            raise ValueError(f"QUERYMD_BROWSER is set to {configured!r}, which is not an executable")
+        return shutil.which(configured) or configured
+    for name in BROWSERS:
+        if found := shutil.which(name):
+            return found
+    for path in BROWSER_PATHS:
+        if Path(path).is_file():
+            return path
+    raise ValueError("PDF output needs Chrome, Chromium or Edge; install one or set QUERYMD_BROWSER to its path")
+
+
+class DevTools:
+    """A minimal Chrome DevTools Protocol client over --remote-debugging-pipe (POSIX only)."""
+
+    def __init__(self, browser: str, profile: str, timeout: float):
+        # Chrome reads commands from fd 3 and writes replies to fd 4.
+        self.commands_read, self.commands_write = os.pipe()
+        self.replies_read, self.replies_write = os.pipe()
+        arguments = [browser, "--headless", "--remote-debugging-pipe", f"--user-data-dir={profile}",
+                     "--no-first-run", "--no-default-browser-check", "--disable-gpu", "--disable-extensions",
+                     "--disable-background-networking", "--mute-audio", "about:blank"]
+        if os.geteuid() == 0:
+            # Chrome's sandbox refuses to run as root, as in many containers.
+            arguments.insert(1, "--no-sandbox")
+
+        def descriptors() -> None:
+            # Move both ends clear of 3 and 4 first, so one dup2 cannot overwrite the other.
+            commands, replies = os.dup(self.commands_read), os.dup(self.replies_write)
+            commands, replies = os.dup2(commands, 100), os.dup2(replies, 101)
+            os.dup2(commands, 3)
+            os.dup2(replies, 4)
+
+        # pass_fds keeps 3 and 4 open: subprocess closes other descriptors after preexec_fn runs.
+        self.process = subprocess.Popen(arguments, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                        stderr=None if os.environ.get("QUERYMD_BROWSER_DEBUG")
+                                        else subprocess.DEVNULL,
+                                        pass_fds=(3, 4, self.commands_read, self.replies_write),
+                                        preexec_fn=descriptors)
+        os.close(self.commands_read)
+        os.close(self.replies_write)
+        self.deadline = time.monotonic() + timeout
+        self.buffer = b""
+        self.events = []
+        self.next_id = 0
+
+    def receive(self) -> dict:
+        while b"\0" not in self.buffer:
+            remaining = self.deadline - time.monotonic()
+            if remaining <= 0:
+                raise ValueError("PDF output timed out waiting for the browser")
+            ready, _, _ = select.select([self.replies_read], [], [], remaining)
+            if ready:
+                chunk = os.read(self.replies_read, 1 << 20)
+                if not chunk:
+                    raise ValueError("The browser exited before the PDF was ready")
+                self.buffer += chunk
+        message, self.buffer = self.buffer.split(b"\0", 1)
+        return json.loads(message)
+
+    def send(self, method: str, params: dict | None = None, session: str | None = None) -> dict:
+        self.next_id += 1
+        message = {"id": self.next_id, "method": method, "params": params or {}}
+        if session:
+            message["sessionId"] = session
+        os.write(self.commands_write, json.dumps(message).encode() + b"\0")
+        while True:
+            reply = self.receive()
+            if reply.get("id") == self.next_id:
+                if "error" in reply:
+                    raise ValueError(f"Browser refused {method}: {reply['error'].get('message')}")
+                return reply.get("result", {})
+            self.events.append(reply)
+
+    def wait_for(self, method: str) -> None:
+        while not any(event.get("method") == method for event in self.events):
+            self.events.append(self.receive())
+
+    def close(self) -> None:
+        try:
+            os.write(self.commands_write, json.dumps({"id": 0, "method": "Browser.close"}).encode() + b"\0")
+        except OSError:
+            pass
+        for descriptor in (self.commands_write, self.replies_read):
+            os.close(descriptor)
+        try:
+            self.process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+            self.process.wait()
+
+
+def pdf_bytes(html_path: Path, paper: str, timeout: float) -> bytes:
+    """Print a generated report with a headless browser, using its print styles."""
+    if os.name != "posix":
+        raise ValueError("PDF output currently needs Linux or macOS; print the HTML from a browser instead")
+    width, height = PAPER[paper]
+    with tempfile.TemporaryDirectory(prefix="querymd-browser-") as profile:
+        browser = DevTools(find_browser(), profile, timeout)
+        try:
+            target = browser.send("Target.createTarget", {"url": "about:blank"})["targetId"]
+            session = browser.send("Target.attachToTarget", {"targetId": target, "flatten": True})["sessionId"]
+            browser.send("Page.enable", session=session)
+            browser.send("Page.navigate", {"url": html_path.as_uri()}, session=session)
+            browser.wait_for("Page.loadEventFired")
+            details = browser.send("Runtime.evaluate", {
+                "expression": "document.fonts.ready.then(() => [document.title, "
+                              "document.querySelector('footer code')?.textContent || ''])",
+                "awaitPromise": True, "returnByValue": True}, session=session)["result"]["value"]
+            title, snapshot = (html.escape(part) for part in details)
+            style = "width:100%;font:8px sans-serif;color:#646464;padding:0 0.6in;display:flex;"
+            footer = (f'<div style="{style}"><span style="flex:1">{title} · Snapshot {snapshot}</span>'
+                      '<span>Page <span class="pageNumber"></span> of <span class="totalPages"></span></span></div>')
+            result = browser.send("Page.printToPDF", {
+                "paperWidth": width, "paperHeight": height, "printBackground": True,
+                "marginTop": 0.6, "marginBottom": 0.75, "marginLeft": 0.6, "marginRight": 0.6,
+                "displayHeaderFooter": True, "headerTemplate": "<span></span>", "footerTemplate": footer,
+            }, session=session)
+        finally:
+            browser.close()
+    return base64.b64decode(result["data"])
+
+
+def write_pdf(html_path: Path, pdf: Path, *, paper: str = "a4", timeout: float = 120) -> Path:
+    """Print a generated HTML report to PDF, replacing only PDFs a browser printed."""
+    html_path = html_path.resolve(strict=True)
+    pdf = pdf.resolve()
+    if pdf.suffix.lower() != ".pdf" or pdf.is_dir() or pdf == html_path:
+        raise ValueError("PDF output must be a .pdf file separate from the HTML report")
+    if paper not in PAPER:
+        raise ValueError(f"Paper must be one of {', '.join(PAPER)}")
+    if pdf.exists():
+        with pdf.open("rb") as handle:
+            existing = handle.read()
+        # Chrome and Edge both print through Skia; anything else may be someone's own document.
+        if not existing.startswith(b"%PDF") or b"Skia/PDF" not in existing:
+            raise ValueError(f"Refusing to replace a PDF not printed by this renderer: {pdf}")
+    data = pdf_bytes(html_path, paper, timeout)
+    pdf.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=pdf.parent, prefix=".report-") as temporary:
+        staged = Path(temporary) / "report.pdf"
+        staged.write_bytes(data)
+        staged.replace(pdf)
+    return pdf
+
+
 def watched_files(report: Path, previous: set) -> set:
     """The report, its library files, sources and evidence; falls back to the last good set."""
     report = report.resolve()
@@ -1106,6 +1273,9 @@ def main() -> None:
     common_arguments(parser)
     parser.add_argument("-o", "--output", type=Path,
                         help="HTML output file; defaults to the report's name with an .html extension")
+    parser.add_argument("--pdf", nargs="?", const="", metavar="PDF",
+                        help="also print a PDF with Chrome, Chromium or Edge; defaults to the HTML name with .pdf")
+    parser.add_argument("--paper", choices=sorted(PAPER), default="a4", help="PDF paper size (default: a4)")
     parser.add_argument("--watch", action="store_true",
                         help="rebuild whenever the report, its library files, sources or evidence change")
     args = parser.parse_args(arguments)
@@ -1114,10 +1284,16 @@ def main() -> None:
     except ValueError as error:
         parser.exit(1, f"Report failed: {error}\n")
     output = args.output or args.report.with_suffix(".html")
+    pdf = None if args.pdf is None else Path(args.pdf) if args.pdf else output.with_suffix(".pdf")
 
     def run() -> bool:
-        return run_with_warnings(lambda: print(build(args.report, output, overrides), flush=True),
-                                 strict=args.strict, failure="Report failed")
+        built = run_with_warnings(lambda: print(build(args.report, output, overrides), flush=True),
+                                  strict=args.strict, failure="Report failed")
+        if not built or pdf is None:
+            return built
+        # The HTML report is already written; a PDF failure leaves the previous PDF in place.
+        return run_with_warnings(lambda: print(write_pdf(output, pdf, paper=args.paper), flush=True),
+                                 strict=False, failure="PDF failed")
 
     if not args.watch:
         if not run():

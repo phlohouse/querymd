@@ -239,6 +239,12 @@ modification time to avoid hashing multi-gigabyte databases; that is a change in
 content-integrity guarantee. Optional `evidence`
 paths capture supporting input manifests or extractor version files.
 
+`--pdf` prints the finished HTML with a headless Chrome, Chromium or Edge, driven over the
+DevTools protocol, so the PDF is exactly the report's print layout: light static charts,
+formatted tables and inline values. Each page's footer repeats the title and snapshot hash. The
+PDF records no extra provenance of its own; the snapshot hash ties it to the HTML report and its
+`provenance.json`.
+
 When `SOURCE_DATE_EPOCH` is set, `built_at` uses it instead of the clock, so the same inputs build
 byte-identical reports.
 

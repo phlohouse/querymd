@@ -4,6 +4,7 @@ __pycache__/
 build/
 dist/
 examples/**/*.html
+examples/**/*.pdf
 .napkin.md
 .env
 .env.*
