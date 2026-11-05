@@ -5,7 +5,7 @@ import base64
 import copy
 import csv
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 from decimal import Decimal
 import hashlib
 import html
@@ -18,8 +18,8 @@ from pathlib import Path
 import re
 import sys
 import tempfile
-import urllib.parse
 import time
+import urllib.parse
 import warnings
 
 import altair as alt
@@ -264,7 +264,7 @@ def query_rows(connection: duckdb.DuckDBPyConnection, sql: str, parameters: dict
     rows = cursor.fetchmany(100_001)
     if len(rows) > 100_000:
         raise ValueError("Report query exceeds 100,000 rows; aggregate or filter it in SQL")
-    return columns, [dict(zip(columns, map(json_value, row))) for row in rows]
+    return columns, [dict(zip(columns, map(json_value, row), strict=True)) for row in rows]
 
 
 def theme(*, dark: bool) -> dict:
@@ -458,10 +458,11 @@ def table_html(columns: list, rows: list, settings: dict | None = None, name: st
 
     head = "".join(f"<th scope='col'{attributes(column)}>"
                    f"{html.escape(str(settings.get(column, {}).get('label', column)))}</th>" for column in columns)
-    body = "".join("<tr>" + "".join(
-        f"<td{attributes(column)}>"
-        f"{html.escape(cell_text(row[column], settings.get(column, {}).get('format'), f'Table {name} column {column}'))}"
-        "</td>" for column in columns) + "</tr>" for row in rows)
+    def cell(row: dict, column: str) -> str:
+        text = cell_text(row[column], settings.get(column, {}).get("format"), f"Table {name} column {column}")
+        return f"<td{attributes(column)}>{html.escape(text)}</td>"
+
+    body = "".join("<tr>" + "".join(cell(row, column) for column in columns) + "</tr>" for row in rows)
     note = ""
     if len(rows) < total:
         note = (f'<p class="table-note">Showing the first {len(rows):,} of {total:,} rows. '
@@ -635,10 +636,10 @@ def built_at() -> str:
     epoch = os.environ.get("SOURCE_DATE_EPOCH")
     if epoch:
         try:
-            return datetime.fromtimestamp(int(epoch), timezone.utc).isoformat()
+            return datetime.fromtimestamp(int(epoch), UTC).isoformat()
         except ValueError:
             raise ValueError(f"SOURCE_DATE_EPOCH must be whole seconds since 1970, not {epoch!r}") from None
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 def renderer_digest() -> dict:
@@ -904,7 +905,8 @@ def main() -> None:
         description=__doc__,
         epilog="Also: `querymd check REPORT` validates without writing; `querymd schema` prints the JSON Schema.")
     common_arguments(parser)
-    parser.add_argument("-o", "--output", type=Path, help="HTML output file; defaults to the report's name with an .html extension")
+    parser.add_argument("-o", "--output", type=Path,
+                        help="HTML output file; defaults to the report's name with an .html extension")
     parser.add_argument("--watch", action="store_true",
                         help="rebuild whenever the report, its library files, sources or evidence change")
     args = parser.parse_args(arguments)

@@ -17,6 +17,9 @@ dependencies = [
   "jsonschema>=4.18,<5",
 ]
 
+[dependency-groups]
+dev = ["ruff>=0.16"]
+
 [project.scripts]
 querymd = "querymd.render:main"
 
@@ -34,3 +37,17 @@ namespaces = false
 [tool.setuptools.package-data]
 querymd = ["report.schema.json", "assets/*.css", "assets/*.js", "assets/fonts/*.woff2", "assets/fonts/*.ttf", "assets/fonts/*.txt", "assets/fonts/*.md"]
 
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+
+[tool.ruff.lint.isort]
+force-sort-within-sections = true
+lines-after-imports = 2
+
+[tool.ruff.lint.per-file-ignores]
+# Tests import the renderer only after skipping when its dependencies are missing.
+"tests/*" = ["E402"]

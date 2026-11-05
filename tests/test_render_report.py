@@ -8,8 +8,8 @@ import importlib.util
 import io
 import json
 import os
-import queue
 from pathlib import Path
+import queue
 import re
 import subprocess
 import sys
@@ -20,12 +20,14 @@ import unittest
 import urllib.parse
 import warnings
 
-if any(importlib.util.find_spec(name) is None for name in ["querymd", "duckdb", "altair", "vl_convert", "yaml", "markdown_it"]):
-    raise unittest.SkipTest("Report dependencies are optional; run uv sync and uv run python -m unittest discover -s tests -v")
+
+DEPENDENCIES = ["querymd", "duckdb", "altair", "vl_convert", "yaml", "markdown_it", "jsonschema"]
+if any(importlib.util.find_spec(name) is None for name in DEPENDENCIES):
+    raise unittest.SkipTest("Report dependencies are optional; "
+                            "run uv sync and uv run python -m unittest discover -s tests -v")
 
 import duckdb
 import yaml
-
 
 import querymd.render as reporter
 
@@ -83,7 +85,7 @@ class ReportTest(unittest.TestCase):
         def luminance(colour):
             channels = [int(colour[index:index + 2], 16) / 255 for index in (1, 3, 5)]
             linear = [c / 12.92 if c <= .04045 else ((c + .055) / 1.055) ** 2.4 for c in channels]
-            return sum(c * weight for c, weight in zip(linear, [.2126, .7152, .0722]))
+            return sum(c * weight for c, weight in zip(linear, [.2126, .7152, .0722], strict=True))
 
         background = luminance(dark["config"]["background"])
         for colour in [dark["config"]["axis"]["labelColor"], dark["config"]["title"]["color"]]:
@@ -314,7 +316,8 @@ class ReportTest(unittest.TestCase):
         (self.root / "events.csv").write_text(
             "group_id,channel,responses,errors\n" + "".join(f"A,{i},{i % 7},1\n" for i in range(1, 5002)),
             encoding="utf-8")
-        self.config["queries"]["channels"] = ("SELECT channel, responses, errors, 'a \"quoted\" & <tagged> 100%' AS note "
+        self.config["queries"]["channels"] = ("SELECT channel, responses, errors, "
+                                              "'a \"quoted\" & <tagged> 100%' AS note "
                                               "FROM events WHERE group_id = $group_id ORDER BY channel")
         self.config["charts"]["errors"] = {"query": "channels", "type": "point", "x": "channel:Q", "y": "responses:Q"}
         self.write_report("{{ chart:errors }}\n")
@@ -517,9 +520,11 @@ class ReportTest(unittest.TestCase):
         library.write_text("charts:\n  extra: {query: channels, type: area, x: channel, y: errors}\n", encoding="utf-8")
         self.config = {"include": ["library.yml"]}
         self.report.write_text("```report\ninclude: [library.yml]\n```\n", encoding="utf-8")
-        with self.assertRaisesRegex(ValueError, re.escape(str(library)) + r"(?s:.*)charts.extra.type: 'area' is not one of"):
+        expected = re.escape(str(library)) + r"(?s:.*)charts.extra.type: 'area' is not one of"
+        with self.assertRaisesRegex(ValueError, expected):
             reporter.build(self.report, self.output, {})
-        printed = subprocess.run([sys.executable, "-m", "querymd", "schema"], capture_output=True, text=True, check=True)
+        printed = subprocess.run([sys.executable, "-m", "querymd", "schema"],
+                                 capture_output=True, text=True, check=True)
         self.assertEqual(json.loads(printed.stdout)["title"], "querymd report or library definition")
 
     def test_check_validates_everything_without_writing(self):
