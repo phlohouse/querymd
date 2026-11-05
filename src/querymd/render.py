@@ -33,6 +33,8 @@ ASSETS = Path(__file__).parent / "assets"
 DEFINITIONS = ("sources", "queries", "charts", "tables", "parameters")
 SCALARS = (str, int, float, bool, date, type(None))
 BUILT_IN_CHART_FIELDS = {"type", "x", "y", "series", "title", "subtitle", "x_label", "y_label", "y_format"}
+# Altair emits Vega-Lite 5 specs; build-time images and the browser bundle must compile them alike.
+VEGA_LITE = "5.20"
 GENERATOR = '<meta name="generator" content="markdown-report-v1">'
 COMPOSITE_CHART_KEYS = {"concat", "hconcat", "vconcat", "facet", "repeat"}
 # Interfere-inspired categorical colours stay consistent across light and dark charts.
@@ -558,8 +560,8 @@ def render(plan: Plan, results: Results) -> str:
         for theme_name, dark in [("light", False), ("dark", True)]:
             try:
                 spec = chart_spec(settings, columns, rows, dark=dark)
-                png_bytes = vl_convert.vegalite_to_png(spec, scale=2)
-                svg = vl_convert.vegalite_to_svg(spec)
+                png_bytes = vl_convert.vegalite_to_png(spec, vl_version=VEGA_LITE, scale=2)
+                svg = vl_convert.vegalite_to_svg(spec, vl_version=VEGA_LITE)
             except ValueError as error:
                 raise chart_error(name, error) from error
             (dark_specs if dark else specs)[name] = spec
@@ -615,7 +617,7 @@ def render(plan: Plan, results: Results) -> str:
     title = html.escape(str(plan.config.get("title", plan.path.stem)))
     vega_script = ""
     if specs:
-        bundle = vl_convert.javascript_bundle(vl_version="5.20")
+        bundle = vl_convert.javascript_bundle(vl_version=VEGA_LITE)
         encoded = base64.b64encode(bundle.encode()).decode("ascii")
         vega_script = f'<script src="data:text/javascript;base64,{encoded}"></script>'
     return (f'<!doctype html><html lang="en"><head><meta charset="utf-8">'

@@ -253,8 +253,14 @@ class ReportTest(unittest.TestCase):
         self.config["charts"]["layered"]["vega_lite"] = {"mark": "nonsense"}
         del self.config["charts"]["errors"]
         self.write_report("{{ chart:layered }}\n")
-        with self.assertRaisesRegex(ValueError, "Chart layered: Vega-Lite to PNG conversion failed: TypeError"):
+        with self.assertRaisesRegex(ValueError, "Chart layered: Vega-Lite to PNG conversion failed"):
             reporter.build(self.report, self.output, {})
+
+    def test_static_and_interactive_charts_share_one_vega_lite_version(self):
+        self.write_report()
+        content = reporter.build(self.report, self.output, {}).read_text(encoding="utf-8")
+        bundle = base64.b64decode(re.search(r'<script src="data:text/javascript;base64,([^"]+)', content)[1]).decode()
+        self.assertRegex(bundle, r'"' + re.escape(reporter.VEGA_LITE) + r'\.\d+"')
 
     def test_list_parameters_bind_as_lists(self):
         self.config["parameters"] = {"groups": ["A"]}
