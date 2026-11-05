@@ -2,6 +2,7 @@
 
 import base64
 import csv
+from datetime import date, datetime
 import html
 import importlib.util
 import io
@@ -319,6 +320,30 @@ class ReportTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "list of scalars"):
             reporter.build(self.report, self.output, {"groups": [["A"]]})
         self.assertEqual(reporter.parameter_value("ids", "1, 2", [0]), [1, 2])
+
+    def test_text_overrides_take_the_declared_parameter_type(self):
+        value = reporter.parameter_value
+        self.assertEqual(value("series", "no", "alpha"), "no")
+        self.assertEqual(value("series", "0012", "x"), "0012")
+        self.assertIs(value("flag", "yes", False), True)
+        self.assertIs(value("flag", "OFF", True), False)
+        self.assertEqual(value("count", "5", 1), 5)
+        self.assertEqual(value("ratio", "0.5", 1.0), 0.5)
+        self.assertEqual(value("day", "2026-02-03", date(2026, 1, 1)), date(2026, 2, 3))
+        self.assertEqual(value("at", "2026-02-03T04:05:00", datetime(2026, 1, 1)), datetime(2026, 2, 3, 4, 5))
+        self.assertEqual(value("countries", "NO,GB", ["FR"]), ["NO", "GB"])
+        self.assertEqual(value("days", "2026-01-01", [date(2026, 1, 2)]), [date(2026, 1, 1)])
+        self.assertEqual(value("tags", "[a, b]", ["x"]), ["a", "b"])
+        self.assertEqual(value("unknown", "3", None), 3)
+        for args in [("count", "five", 1), ("flag", "maybe", True), ("day", "tomorrow", date(2026, 1, 1)),
+                     ("ids", "1,x", [0])]:
+            with self.subTest(args=args), self.assertRaisesRegex(ValueError, "cannot read"):
+                value(*args)
+        self.write_report()
+        cli = subprocess.run([sys.executable, "-m", "querymd", str(self.report), "--param", "group_id=no"],
+                             capture_output=True, text=True, check=False)
+        self.assertEqual(cli.returncode, 0, cli.stderr)
+        self.assertEqual(json.loads(attachment(self.output, "provenance.json"))["parameters"]["group_id"], "no")
 
     def test_table_definitions_format_label_and_align_columns(self):
         self.config["tables"] = {

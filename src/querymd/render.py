@@ -120,15 +120,48 @@ def compose_report(config: dict, base: Path) -> tuple[dict, list]:
     return config | merged, definitions
 
 
+def converted(name: str, text: str, default: object) -> object:
+    """Convert command-line text to the type of the declared default."""
+    try:
+        if isinstance(default, bool):
+            words = {"true": True, "yes": True, "on": True, "1": True,
+                     "false": False, "no": False, "off": False, "0": False}
+            if text.strip().lower() not in words:
+                raise ValueError("expected true or false")
+            return words[text.strip().lower()]
+        if isinstance(default, int):
+            return int(text)
+        if isinstance(default, float):
+            return float(text)
+        if isinstance(default, datetime):
+            return datetime.fromisoformat(text.strip())
+        if isinstance(default, date):
+            return date.fromisoformat(text.strip())
+    except ValueError as error:
+        raise ValueError(f"Parameter {name}: cannot read {text!r} as {type(default).__name__}: {error}") from None
+    if default is None:
+        # No declared type to go by: read the text as a YAML scalar.
+        return yaml.safe_load(text)
+    return text
+
+
 def parameter_value(name: str, value: object, default: object) -> object:
-    """Validate a parameter; list parameters accept lists or comma-separated strings."""
+    """Validate a parameter, converting text overrides to the declared default's type.
+
+    List parameters accept lists, comma-separated text, or YAML list text such as `[a, b]`.
+    """
     if isinstance(default, list) and not isinstance(value, list):
+        item_default = default[0] if default else None
         if value is None or value == "":
             value = []
+        elif isinstance(value, str) and value.lstrip().startswith("["):
+            value = yaml.safe_load(value)
         elif isinstance(value, str):
-            value = [yaml.safe_load(item.strip()) for item in value.split(",")]
+            value = [converted(name, item.strip(), item_default) for item in value.split(",")]
         else:
             value = [value]
+    elif isinstance(value, str) and not isinstance(default, (str, list)):
+        value = converted(name, value, default)
     if not isinstance(value, list):
         if not isinstance(value, SCALARS):
             raise ValueError(f"Parameter {name} must be a scalar or a list of scalars")
@@ -749,7 +782,8 @@ def main() -> None:
             if "=" not in assignment:
                 raise ValueError("--param requires NAME=VALUE")
             name, value = assignment.split("=", 1)
-            overrides[name] = yaml.safe_load(value)
+            # Converted later to the declared parameter's type, so `series=no` stays the string "no".
+            overrides[name] = value
     except (ValueError, yaml.YAMLError) as error:
         parser.exit(1, f"Report failed: {error}\n")
     output = args.output or args.report.with_suffix(".html")

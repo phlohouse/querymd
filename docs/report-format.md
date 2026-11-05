@@ -29,9 +29,15 @@ queries:
     SELECT batch, yield FROM runs WHERE batch IN (SELECT unnest($batches))
 ```
 
-On the command line, list parameters take comma-separated values (`--param batches=B003,B004`);
-a single value becomes a one-item list, and an empty value (`--param batches=`) an empty list.
-YAML list syntax also works: `--param 'batches=[B003, B004]'`.
+Command-line values are read as the type of the declared default: `--param series=no` stays
+the text `no` for a text parameter, `--param limit=5` becomes a number for a numeric one, and
+dates use ISO format (`2026-01-31`). Booleans accept `true`/`false`, `yes`/`no`, `on`/`off` or `1`/`0`.
+A parameter declared as `null` has no type to go by, so its value is read as YAML.
+
+List parameters take comma-separated values (`--param batches=B003,B004`). Each item is read as
+the type of the default's first item, or as YAML when the default list is empty. A single value
+becomes a one-item list, and an empty value (`--param batches=`) an empty list. YAML list syntax
+also works: `--param 'batches=[B003, B004]'`.
 
 Named CSV sources become tables. DuckDB sources attach read-only databases; for example:
 
