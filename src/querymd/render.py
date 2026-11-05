@@ -901,7 +901,7 @@ def main() -> None:
         description=__doc__,
         epilog="Also: `querymd check REPORT` validates without writing; `querymd schema` prints the JSON Schema.")
     common_arguments(parser)
-    parser.add_argument("--output", type=Path, help="HTML output file; defaults to the report's name with an .html extension")
+    parser.add_argument("-o", "--output", type=Path, help="HTML output file; defaults to the report's name with an .html extension")
     parser.add_argument("--watch", action="store_true",
                         help="rebuild whenever the report, its library files, sources or evidence change")
     args = parser.parse_args(arguments)

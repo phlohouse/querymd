@@ -59,7 +59,7 @@ For an existing report outside this folder:
 uv run --project /path/to/querymd querymd /path/to/your/report.md
 ```
 
-The HTML file goes beside the Markdown. Use `--output /path/to/output.html` to change it.
+The HTML file goes beside the Markdown. Use `-o` or `--output /path/to/output.html` to change it.
 Paths inside reports resolve relative to the report file, regardless of the working directory.
 The **Resolved definition** download includes imported definitions with overrides applied.
 
