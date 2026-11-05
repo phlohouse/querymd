@@ -1,0 +1,112 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/phlohouse/querymd/blob/main/src/querymd/report.schema.json",
+  "title": "querymd report or library definition",
+  "description": "The fenced report YAML block of a querymd report, or a library file it includes.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "title": {"type": "string", "description": "Report title; defaults to the Markdown file name."},
+    "include": {
+      "type": "array",
+      "items": {"type": "string"},
+      "description": "Library files to include, relative to the report. Reports only; library files cannot include others."
+    },
+    "parameters": {
+      "type": "object",
+      "propertyNames": {"$ref": "#/$defs/name"},
+      "additionalProperties": {"$ref": "#/$defs/parameter"},
+      "description": "Report-wide values bound to $name in SQL. Override with --param NAME=VALUE."
+    },
+    "sources": {
+      "type": "object",
+      "propertyNames": {"$ref": "#/$defs/name"},
+      "additionalProperties": {"$ref": "#/$defs/source"}
+    },
+    "queries": {
+      "type": "object",
+      "propertyNames": {"$ref": "#/$defs/name"},
+      "additionalProperties": {"type": "string", "description": "One SELECT statement, including CTEs."}
+    },
+    "charts": {
+      "type": "object",
+      "propertyNames": {"$ref": "#/$defs/name"},
+      "additionalProperties": {"$ref": "#/$defs/chart"}
+    },
+    "tables": {
+      "type": "object",
+      "propertyNames": {"$ref": "#/$defs/name"},
+      "additionalProperties": {"$ref": "#/$defs/table"}
+    },
+    "evidence": {
+      "type": "array",
+      "items": {"type": "string"},
+      "description": "Supporting files whose hashes are recorded in provenance.json."
+    }
+  },
+  "$defs": {
+    "name": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"},
+    "scalar": {"type": ["string", "number", "boolean", "null"]},
+    "parameter": {
+      "anyOf": [
+        {"$ref": "#/$defs/scalar"},
+        {"type": "array", "items": {"$ref": "#/$defs/scalar"}}
+      ]
+    },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {"enum": ["csv", "duckdb"]},
+        "path": {"type": "string", "description": "Relative to the file that declares the source."}
+      }
+    },
+    "field": {
+      "type": "string",
+      "pattern": "^.+?(:[NOQT])?$",
+      "description": "A query column, optionally with a Vega-Lite type suffix :N, :O, :Q or :T."
+    },
+    "chart": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "query": {"$ref": "#/$defs/name"},
+        "type": {"enum": ["line", "bar", "point"]},
+        "x": {"$ref": "#/$defs/field"},
+        "y": {"$ref": "#/$defs/field"},
+        "series": {"$ref": "#/$defs/field"},
+        "title": {"type": "string"},
+        "subtitle": {"type": "string"},
+        "x_label": {"type": "string"},
+        "y_label": {"type": "string"},
+        "y_format": {"type": "string"},
+        "vega_lite": {
+          "type": "object",
+          "description": "A Vega-Lite spec without data; the chart's query supplies the rows."
+        }
+      }
+    },
+    "column": {
+      "anyOf": [
+        {"type": "string", "description": "A Python format specification such as ',.2f' or '.1%'."},
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "label": {"type": "string"},
+            "format": {"type": "string"}
+          }
+        }
+      ]
+    },
+    "table": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "query": {"$ref": "#/$defs/name"},
+        "limit": {"type": "integer", "minimum": 1},
+        "columns": {"type": "object", "additionalProperties": {"$ref": "#/$defs/column"}}
+      }
+    }
+  }
+}

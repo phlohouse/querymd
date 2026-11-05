@@ -408,7 +408,7 @@ class ReportTest(unittest.TestCase):
         for bad in [0, -3, 1.5, True, "10"]:
             self.config["tables"] = {"channels": {"limit": bad}}
             self.write_report("{{ table:channels }}\n")
-            with self.subTest(limit=bad), self.assertRaisesRegex(ValueError, "limit must be a positive"):
+            with self.subTest(limit=bad), self.assertRaisesRegex(ValueError, r"tables.channels.limit: "):
                 reporter.build(self.report, self.output, {})
         self.config["tables"] = {"ratios": {"query": "channels"}}
         self.write_report("{{ table:ratios }}\n")
@@ -481,6 +481,54 @@ class ReportTest(unittest.TestCase):
             pass
         self.assertIn("Report failed", line)
         self.assertIsNone(process.poll())
+
+    def test_schema_names_every_typo_with_its_location(self):
+        self.config["tables"] = {"channels": {"colums": {"errors": ",d"}}}
+        self.config["charts"]["errors"]["titel"] = "Typo"
+        self.write_report()
+        with self.assertRaises(ValueError) as caught:
+            reporter.build(self.report, self.output, {})
+        message = str(caught.exception)
+        self.assertIn("The report block does not match the report schema", message)
+        self.assertIn("charts.errors: Additional properties are not allowed ('titel' was unexpected)", message)
+        self.assertIn("tables.channels: Additional properties are not allowed ('colums' was unexpected)", message)
+        library = self.root / "library.yml"
+        library.write_text("charts:\n  extra: {query: channels, type: area, x: channel, y: errors}\n", encoding="utf-8")
+        self.config = {"include": ["library.yml"]}
+        self.report.write_text("```report\ninclude: [library.yml]\n```\n", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, re.escape(str(library)) + r"(?s:.*)charts.extra.type: 'area' is not one of"):
+            reporter.build(self.report, self.output, {})
+        printed = subprocess.run([sys.executable, "-m", "querymd", "schema"], capture_output=True, text=True, check=True)
+        self.assertEqual(json.loads(printed.stdout)["title"], "querymd report or library definition")
+
+    def test_check_validates_everything_without_writing(self):
+        self.write_report()
+        command = [sys.executable, "-m", "querymd", "check", str(self.report)]
+        ok = subprocess.run(command, capture_output=True, text=True, check=False)
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+        self.assertIn("OK: 1 queries (2 rows), 1 charts, 0 tables, 2 references", ok.stdout)
+        self.assertFalse(self.output.exists())
+
+        library = self.root / "library.yml"
+        library.write_text(yaml.safe_dump({"charts": {"unused_broken": {"query": "channels", "x": "channel",
+                                                                        "y": "missing_column"}}}), encoding="utf-8")
+        self.config["include"] = ["library.yml"]
+        self.write_report()
+        reporter.build(self.report, self.output, {})
+        failed = subprocess.run(command, capture_output=True, text=True, check=False)
+        self.assertEqual(failed.returncode, 1)
+        self.assertIn("Check failed: Chart unused_broken: Invalid chart field: missing_column", failed.stderr)
+
+        library.write_text("{}\n", encoding="utf-8")
+        self.config["parameters"]["unused"] = 1
+        self.write_report()
+        warned = subprocess.run(command, capture_output=True, text=True, check=False)
+        self.assertEqual(warned.returncode, 0)
+        self.assertIn("Warning: Parameter unused", warned.stderr)
+        strict = subprocess.run([*command, "--strict"], capture_output=True, text=True, check=False)
+        self.assertEqual(strict.returncode, 1)
+        with_param = subprocess.run([*command, "--param", "group_id=B"], capture_output=True, text=True, check=False)
+        self.assertIn("(1 rows)", with_param.stdout)
 
 if __name__ == "__main__":
     unittest.main()

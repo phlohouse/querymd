@@ -24,6 +24,7 @@ import warnings
 
 import altair as alt
 import duckdb
+import jsonschema
 from markdown_it import MarkdownIt
 import vl_convert
 import yaml
@@ -32,6 +33,7 @@ import yaml
 NAME = re.compile(r"[a-zA-Z_][a-zA-Z0-9_]*\Z")
 REFERENCE = re.compile(r"\{\{\s*(chart|table):([a-zA-Z_][a-zA-Z0-9_]*)\s*\}\}")
 ASSETS = Path(__file__).parent / "assets"
+SCHEMA = Path(__file__).parent / "report.schema.json"
 DEFINITIONS = ("sources", "queries", "charts", "tables", "parameters")
 SCALARS = (str, int, float, bool, date, type(None))
 BUILT_IN_CHART_FIELDS = {"type", "x", "y", "series", "title", "subtitle", "x_label", "y_label", "y_format"}
@@ -65,6 +67,18 @@ def mapping(value: object, label: str) -> dict:
     return value
 
 
+def validate_definition(definition: dict, origin: str) -> None:
+    """Check a report block or library file against report.schema.json, naming every problem."""
+    validator = jsonschema.Draft202012Validator(json.loads(SCHEMA.read_text(encoding="utf-8")))
+    # YAML dates are not JSON types; compare their text form, as the schema documents strings.
+    document = json.loads(json.dumps(definition, default=str))
+    problems = sorted(validator.iter_errors(document), key=lambda error: [str(part) for part in error.path])
+    if problems:
+        lines = [f"{'.'.join(str(part) for part in error.path) or '(top level)'}: {error.message}"
+                 for error in problems]
+        raise ValueError(f"{origin} does not match the report schema:\n  " + "\n  ".join(lines))
+
+
 def parse_report(text: str) -> tuple[dict, str]:
     match = re.match(r"\A\s*```report\s*\n(.*?)\n```[^\S\n]*(?:\n|$)", text, re.S)
     if not match:
@@ -72,6 +86,7 @@ def parse_report(text: str) -> tuple[dict, str]:
     config = mapping(yaml.safe_load(match[1]), "Report configuration")
     for key in DEFINITIONS:
         mapping(config.get(key, {}), key)
+    validate_definition(config, "The report block")
     return config, text[match.end():]
 
 
@@ -112,6 +127,7 @@ def compose_report(config: dict, base: Path) -> tuple[dict, list]:
         path = (base / filename).resolve(strict=True)
         text = path.read_text(encoding="utf-8")
         definition = mapping(yaml.safe_load(text), str(path))
+        validate_definition(definition, str(path))
         if "include" in definition:
             raise ValueError(f"{path}: library definitions cannot include other files")
         merge(definition, path.parent, str(path), local=False)
@@ -768,6 +784,28 @@ def build(report: Path, output: Path, overrides: dict) -> Path:
     return output
 
 
+def check(report: Path, overrides: dict) -> dict:
+    """Validate everything a build would, without writing anything.
+
+    Unlike a build, every chart and table is checked, referenced or not, so library files can be
+    tested through any report that includes them.
+    """
+    plan = resolve(report, overrides)
+    results = execute(plan)
+    warn_unused(plan, results)
+    for name, settings in plan.charts.items():
+        columns, rows = results.rows[settings["query"]]
+        try:
+            vl_convert.vegalite_to_vega(chart_spec(settings, columns, rows), vl_version=VEGA_LITE)
+        except ValueError as error:
+            raise chart_error(name, error) from error
+    for name in sorted(set(plan.tables) | {name for kind, name in plan.referenced if kind == "table"}):
+        query, columns, limit = table_settings(name, plan.tables, plan.queries)
+        table_html(*results.rows[query], columns, name, limit)
+    return {"queries": len(plan.queries), "rows": sum(len(rows) for _, rows in results.rows.values()),
+            "charts": len(plan.charts), "tables": len(plan.tables), "references": len(plan.found)}
+
+
 def watched_files(report: Path, previous: set) -> set:
     """The report, its library files, sources and evidence; falls back to the last good set."""
     report = report.resolve()
@@ -794,43 +832,88 @@ def state(paths: set) -> dict:
     return snapshot
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+def overrides_from(assignments: list) -> dict:
+    overrides = {}
+    for assignment in assignments:
+        if "=" not in assignment:
+            raise ValueError("--param requires NAME=VALUE")
+        name, value = assignment.split("=", 1)
+        # Converted later to the declared parameter's type, so `series=no` stays the string "no".
+        overrides[name] = value
+    return overrides
+
+
+def run_with_warnings(action, *, strict: bool, failure: str) -> bool:
+    """Run a build or check, printing warnings; --strict turns unused definitions into errors."""
+    errors = (OSError, ValueError, KeyError, TypeError, yaml.YAMLError, duckdb.Error, UnusedDefinitionWarning)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("error" if strict else "always", UnusedDefinitionWarning)
+        try:
+            action()
+            ok = True
+        except errors as error:
+            print(f"{failure}: {error}", file=sys.stderr, flush=True)
+            ok = False
+    for warning in caught:
+        if issubclass(warning.category, UnusedDefinitionWarning):
+            print(f"Warning: {warning.message}", file=sys.stderr, flush=True)
+    return ok
+
+
+def common_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("report", type=Path)
-    parser.add_argument("--output", type=Path, help="HTML output file; defaults to the report's name with an .html extension")
     parser.add_argument("--param", action="append", default=[], metavar="NAME=VALUE",
                         help="override a declared parameter; list parameters take comma-separated values")
-    parser.add_argument("--watch", action="store_true",
-                        help="rebuild whenever the report, its library files, sources or evidence change")
     parser.add_argument("--strict", action="store_true",
                         help="treat unused charts, tables and parameters in the report as errors")
-    args = parser.parse_args()
-    errors = (OSError, ValueError, KeyError, TypeError, yaml.YAMLError, duckdb.Error, UnusedDefinitionWarning)
+
+
+def check_main(arguments: list) -> None:
+    parser = argparse.ArgumentParser(
+        prog="querymd check",
+        description="Validate a report, its library files, queries, charts and tables without writing output.")
+    common_arguments(parser)
+    args = parser.parse_args(arguments)
     try:
-        overrides = {}
-        for assignment in args.param:
-            if "=" not in assignment:
-                raise ValueError("--param requires NAME=VALUE")
-            name, value = assignment.split("=", 1)
-            # Converted later to the declared parameter's type, so `series=no` stays the string "no".
-            overrides[name] = value
-    except (ValueError, yaml.YAMLError) as error:
+        overrides = overrides_from(args.param)
+    except ValueError as error:
+        parser.exit(1, f"Check failed: {error}\n")
+    summary = {}
+
+    def action() -> None:
+        summary.update(check(args.report, overrides))
+
+    if not run_with_warnings(action, strict=args.strict, failure="Check failed"):
+        sys.exit(1)
+    print(f"OK: {summary['queries']} queries ({summary['rows']:,} rows), {summary['charts']} charts, "
+          f"{summary['tables']} tables, {summary['references']} references")
+
+
+def main() -> None:
+    arguments = sys.argv[1:]
+    if arguments[:1] == ["check"]:
+        check_main(arguments[1:])
+        return
+    if arguments[:1] == ["schema"]:
+        print(SCHEMA.read_text(encoding="utf-8"), end="")
+        return
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        epilog="Also: `querymd check REPORT` validates without writing; `querymd schema` prints the JSON Schema.")
+    common_arguments(parser)
+    parser.add_argument("--output", type=Path, help="HTML output file; defaults to the report's name with an .html extension")
+    parser.add_argument("--watch", action="store_true",
+                        help="rebuild whenever the report, its library files, sources or evidence change")
+    args = parser.parse_args(arguments)
+    try:
+        overrides = overrides_from(args.param)
+    except ValueError as error:
         parser.exit(1, f"Report failed: {error}\n")
     output = args.output or args.report.with_suffix(".html")
 
     def run() -> bool:
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("error" if args.strict else "always", UnusedDefinitionWarning)
-            try:
-                print(build(args.report, output, overrides), flush=True)
-                ok = True
-            except errors as error:
-                print(f"Report failed: {error}", file=sys.stderr, flush=True)
-                ok = False
-        for warning in caught:
-            if issubclass(warning.category, UnusedDefinitionWarning):
-                print(f"Warning: {warning.message}", file=sys.stderr, flush=True)
-        return ok
+        return run_with_warnings(lambda: print(build(args.report, output, overrides), flush=True),
+                                 strict=args.strict, failure="Report failed")
 
     if not args.watch:
         if not run():
@@ -855,7 +938,6 @@ def main() -> None:
                     break
     except KeyboardInterrupt:
         print("Stopped watching", file=sys.stderr)
-
 
 if __name__ == "__main__":
     main()

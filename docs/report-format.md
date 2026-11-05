@@ -9,6 +9,8 @@ Include paths are relative to the Markdown file. Each library file resolves its 
 paths relative to itself. Local source paths are relative to the authored Markdown file.
 
 Library files can define `sources`, `queries`, `charts`, `tables`, `parameters`, and `evidence`.
+Both are checked against [`report.schema.json`](../src/querymd/report.schema.json); unknown
+or misspelt settings stop the build with their location.
 Reports list the files to include; library files cannot include other files.
 Identical shared definitions merge. Conflicting names across library files stop the build.
 Report values override library defaults. Chart and source overrides replace only the fields

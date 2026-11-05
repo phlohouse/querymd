@@ -30,6 +30,23 @@ uv run querymd examples/measurements/report.md --watch
 A failed rebuild prints the error, keeps the previous report, and keeps watching.
 Add `--strict` to fail on charts, tables, or parameters the report defines but never uses.
 
+To validate a report without writing anything, for example in CI:
+
+```bash
+uv run querymd check examples/measurements/report.md
+```
+
+`check` loads the sources, runs every query, and compiles every chart and table, including
+library charts the report does not reference. It exits non-zero on the first problem.
+
+Report blocks and library files are checked against a JSON Schema, which catches misspelt
+settings. `querymd schema` prints it. For autocomplete in editors that use the YAML language
+server, start a library file with:
+
+```yaml
+# yaml-language-server: $schema=https://raw.githubusercontent.com/phlohouse/querymd/main/src/querymd/report.schema.json
+```
+
 ## Use your own data
 
 Create a Markdown report with a top fenced `report` YAML block. Declare CSV or read-only
