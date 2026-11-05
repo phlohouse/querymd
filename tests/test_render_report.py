@@ -8,11 +8,13 @@ import importlib.util
 import io
 import json
 import os
+import queue
 from pathlib import Path
 import re
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import urllib.parse
@@ -467,19 +469,38 @@ class ReportTest(unittest.TestCase):
         self.addCleanup(process.stderr.close)
         self.addCleanup(process.stdout.close)
         self.addCleanup(process.kill)
-        self.assertEqual(process.stdout.readline().strip(), str(self.output))
+        lines = queue.Queue()
+        for stream in (process.stdout, process.stderr):
+            threading.Thread(target=lambda stream=stream: [lines.put(line) for line in stream], daemon=True).start()
+
+        seen = []
+
+        def wait_for(text: str, occurrence: int) -> None:
+            # stdout and stderr arrive on separate threads, so lines can interleave in any order; count
+            # matches instead of discarding lines. A missed rebuild fails rather than hanging the suite.
+            deadline = time.monotonic() + 60
+            while sum(text in line for line in seen) < occurrence:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    self.fail(f"Watcher printed {text!r} fewer than {occurrence} times in 60 seconds: {seen}")
+                try:
+                    seen.append(lines.get(timeout=remaining))
+                except queue.Empty:
+                    pass
+
+        wait_for(str(self.output), 1)
+        # Edit only once the watcher has taken its snapshot, or the change could go unseen.
+        wait_for("Watching", 1)
         first = attachment(self.output, "channels.csv")
-        time.sleep(0.2)
         with (self.root / "events.csv").open("a", encoding="utf-8") as handle:
             handle.write("A,3,7,0\n")
-        self.assertEqual(process.stdout.readline().strip(), str(self.output))
+        wait_for(str(self.output), 2)
         self.assertNotEqual(first, attachment(self.output, "channels.csv"))
+        wait_for("Watching", 2)
         self.config["queries"]["channels"] = "SELECT broken FROM"
         self.write_report()
-        deadline = time.time() + 30
-        while "Report failed" not in (line := process.stderr.readline()) and time.time() < deadline:
-            pass
-        self.assertIn("Report failed", line)
+        wait_for("Report failed", 1)
+        wait_for("Watching", 3)
         self.assertIsNone(process.poll())
 
     def test_schema_names_every_typo_with_its_location(self):
