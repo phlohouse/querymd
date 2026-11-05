@@ -80,6 +80,8 @@
         "x_label": {"type": "string"},
         "y_label": {"type": "string"},
         "y_format": {"type": "string"},
+        "y_lower": {"$ref": "#/$defs/field"},
+        "y_upper": {"$ref": "#/$defs/field"},
         "vega_lite": {
           "type": "object",
           "description": "A Vega-Lite spec without data; the chart's query supplies the rows."

@@ -64,6 +64,10 @@ in SQL. Local report definitions and source databases must be trusted.
 
 Chart types are `line`, `bar`, and `point`. Each chart names its `query`, `x`, and `y`;
 optional settings are `series`, `title`, `subtitle`, `x_label`, `y_label`, and `y_format`.
+Use `y_lower` and `y_upper` together to draw error bars from explicit quantitative fields,
+for example `y_lower: lower_95:Q` and `y_upper: upper_95:Q`. Bounds must be finite and ordered.
+Set both bounds to null to omit an interval. The framework does not calculate uncertainty;
+the query supplies bounds, and the report must explain the statistical method.
 Fields accept Vega-Lite shorthand suffixes `:N`, `:O`, `:Q`, and `:T` for nominal, ordinal,
 quantitative, and temporal values. Without suffixes, x is ordinal, y is quantitative, and
 series is nominal. Use `y_format: '.1%'` for fractional rates or `',.2f'` for values already

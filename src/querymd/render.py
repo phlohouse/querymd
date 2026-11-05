@@ -36,7 +36,9 @@ ASSETS = Path(__file__).parent / "assets"
 SCHEMA = Path(__file__).parent / "report.schema.json"
 DEFINITIONS = ("sources", "queries", "charts", "tables", "parameters")
 SCALARS = (str, int, float, bool, date, type(None))
-BUILT_IN_CHART_FIELDS = {"type", "x", "y", "series", "title", "subtitle", "x_label", "y_label", "y_format"}
+BUILT_IN_CHART_FIELDS = {
+    "type", "x", "y", "series", "title", "subtitle", "x_label", "y_label", "y_format", "y_lower", "y_upper",
+}
 # Build-time images and the browser bundle compile with the Vega-Lite version Altair emits.
 VEGA_LITE = ".".join(alt.SCHEMA_VERSION.lstrip("v").split(".")[:2])
 # Characters left literal in percent-encoded data URLs; all are safe inside a double-quoted attribute.
@@ -283,8 +285,9 @@ def theme(*, dark: bool) -> dict:
         "header": {"labelColor": labels, "titleColor": labels},
         "range": {"category": PALETTE}, "line": {"strokeWidth": 2.5},
         "point": {"filled": True, "size": 60}, "bar": {"cornerRadiusEnd": 3},
-        # Marks only reachable from vega_lite charts; Vega's black default vanishes in dark mode.
+        # Vega's black default vanishes in dark mode.
         "rule": {"color": labels}, "text": {"color": labels},
+        "style": {"errorbar": {"color": "#eeeeee" if dark else "#202020"}},
     }
 
 
@@ -386,7 +389,32 @@ def chart_body(settings: dict, columns: list, rows: list) -> dict:
             encoding["xOffset"] = alt.XOffset(field=series, type=st)
     else:
         encoding["color"] = alt.value(PALETTE[0])
-    spec = chart.encode(**encoding).properties(width=720, height=300,
+    chart = chart.encode(**encoding)
+    if "y_lower" in settings or "y_upper" in settings:
+        if "y_lower" not in settings or "y_upper" not in settings or yt != "quantitative":
+            raise ValueError("Error bars require y_lower, y_upper, and a quantitative y field")
+        lower, lower_type = field(settings["y_lower"], "quantitative")
+        upper, upper_type = field(settings["y_upper"], "quantitative")
+        if lower_type != "quantitative" or upper_type != "quantitative":
+            raise ValueError("Error-bar bounds must be quantitative")
+        for row in rows:
+            low, high = row[lower], row[upper]
+            if low is None and high is None:
+                continue
+            if (not isinstance(low, (int, float)) or not isinstance(high, (int, float))
+                    or not math.isfinite(low) or not math.isfinite(high) or low > high):
+                raise ValueError("Error-bar bounds must be finite, ordered numbers or both null")
+        bars = alt.Chart(alt.Data(values=rows)).encode(**{
+            key: value for key, value in encoding.items() if key != "color"
+        })
+        rule = bars.mark_rule(strokeWidth=1.4, style="errorbar").encode(
+            y=alt.Y(field=lower, type="quantitative", title=settings.get("y_label", y)),
+            y2=alt.Y2(field=upper))
+        ticks = bars.mark_tick(orient="horizontal", size=9, thickness=1.4, style="errorbar")
+        low_tick = ticks.encode(y=alt.Y(field=lower, type="quantitative"))
+        high_tick = ticks.encode(y=alt.Y(field=upper, type="quantitative"))
+        chart = alt.layer(chart, rule, low_tick, high_tick)
+    spec = chart.properties(width=720, height=300,
         title=alt.TitleParams(settings.get("title", y), subtitle=settings.get("subtitle", ""))).to_dict()
     # Altair may hoist rows into named datasets; keep one inline copy that render() can swap for a reference.
     spec.pop("datasets", None)

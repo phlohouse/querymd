@@ -91,6 +91,38 @@ class ReportTest(unittest.TestCase):
         for colour in [dark["config"]["axis"]["labelColor"], dark["config"]["title"]["color"]]:
             self.assertGreaterEqual((luminance(colour) + .05) / (background + .05), 4.5)
 
+    def test_explicit_error_bars_render_and_reject_invalid_bounds(self):
+        import vl_convert
+
+        settings = self.config["charts"]["errors"] | {
+            "x": "group:N", "series": "channel:N", "y_lower": "lower:Q", "y_upper": "upper:Q",
+        }
+        rows = [{"group": "A", "channel": 1, "error_pct": 20.0, "lower": 10.0, "upper": 35.0},
+                {"group": "A", "channel": 2, "error_pct": 0.0, "lower": None, "upper": None}]
+        for kind in ["bar", "point", "line"]:
+            for dark in [False, True]:
+                spec = reporter.chart_spec(settings | {"type": kind}, list(rows[0]), rows, dark=dark)
+                self.assertIn("<svg", vl_convert.vegalite_to_svg(spec))
+                self.assertEqual(spec["config"]["style"]["errorbar"]["color"],
+                                 "#eeeeee" if dark else "#202020")
+                self.assertEqual(spec["layer"][1]["encoding"]["y2"]["field"], "upper")
+                if kind == "bar":
+                    self.assertEqual(spec["layer"][0]["encoding"]["xOffset"],
+                                     spec["layer"][1]["encoding"]["xOffset"])
+        for lower, upper in [(30, 10), (None, 30), (float("nan"), 30)]:
+            with self.assertRaises(ValueError):
+                reporter.chart_spec(settings, list(rows[0]), [rows[0] | {"lower": lower, "upper": upper}])
+        with self.assertRaises(ValueError):
+            reporter.chart_spec(settings | {"y_upper": "missing:Q"}, list(rows[0]), rows)
+        self.config["queries"]["channels"] = (
+            "SELECT 'A' AS group_id, 1 AS channel, 20.0 AS error_pct, 10.0 AS lower, 35.0 AS upper "
+            "WHERE $group_id = 'A'")
+        self.config["charts"]["errors"] = settings | {"x": "group_id:N"}
+        self.write_report()
+        reporter.build(self.report, self.output, {})
+        with self.assertRaises(ValueError):
+            reporter.chart_spec({"vega_lite": {"mark": "bar"}, "y_lower": "lower:Q"}, list(rows[0]), rows)
+
     def test_render_exports_parameters_nulls_and_offline_assets(self):
         self.write_report()
         source = (self.root / "events.csv").read_bytes()
