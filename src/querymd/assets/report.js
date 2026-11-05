@@ -26,7 +26,9 @@ function read(id) {
 
 // Each query's rows are stored once; every chart names the dataset it draws.
 const specs = read("chart-specs");
-const datasets = read("chart-data");
+const datasets = Object.fromEntries(Object.entries(read("chart-data")).map(([name, { columns, values }]) => [
+  name, values.map((row) => Object.fromEntries(columns.map((column, index) => [column, row[index]]))),
+]));
 const themes = read("chart-themes");
 const colourScheme = matchMedia("(prefers-color-scheme: dark)");
 const charts = [...document.querySelectorAll("[data-chart]")].map((element) => {
@@ -102,3 +104,12 @@ function renderCharts() {
 
 colourScheme.addEventListener("change", renderCharts);
 renderCharts();
+
+// "Query and data" links download the single embedded copy of each CSV, kept in the footer.
+document.addEventListener("click", (event) => {
+  const link = event.target.closest("[data-download]");
+  const file = link && document.getElementById(`data-${link.dataset.download}`);
+  if (!file) return;
+  event.preventDefault();
+  file.click();
+});

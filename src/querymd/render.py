@@ -470,13 +470,14 @@ def table_html(columns: list, rows: list, settings: dict | None = None, name: st
     return f'<div class="wide"><table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table></div>{note}'
 
 
-def download(name: str, mime: str, data: bytes, label: str) -> str:
+def download(name: str, mime: str, data: bytes, label: str, element_id: str | None = None) -> str:
     if mime.startswith(("text/", "application/json")):
         # Percent-encoding keeps CSV, JSON and Markdown close to their raw size; base64 adds a third.
         href = f"data:{mime};charset=utf-8,{urllib.parse.quote(data, safe=URL_SAFE)}"
     else:
         href = f"data:{mime};base64,{base64.b64encode(data).decode('ascii')}"
-    return (f'<a href="{href}" download="{html.escape(name, quote=True)}">'
+    identity = f'id="{element_id}" ' if element_id else ""
+    return (f'<a {identity}href="{href}" download="{html.escape(name, quote=True)}">'
             f'{html.escape(label)}</a>')
 
 
@@ -655,8 +656,11 @@ def render(plan: Plan, results: Results) -> str:
     """Assemble the standalone HTML page."""
     renderer = renderer_digest()
     record, digest = snapshot(plan, results)
-    csv_links = {name: download(f"{name}.csv", "text/csv", csv_bytes(*result), f"Download {name}.csv")
+    # Each CSV is embedded once, in the footer; "Query and data" links trigger that download.
+    csv_files = {name: download(f"{name}.csv", "text/csv", csv_bytes(*result), f"{name}.csv", f"data-{name}")
                  for name, result in results.rows.items()}
+    csv_links = {name: f'<a href="#data-{name}" data-download="{name}">Download {name}.csv</a>'
+                 for name in results.rows}
     chart_html = {}
     specs = {}
     datasets = {}
@@ -683,7 +687,8 @@ def render(plan: Plan, results: Results) -> str:
             raise chart_error(name, error) from error
         # Rows are stored once per query; charts reference them by name.
         specs[name] = body | {"data": {"name": query}}
-        datasets[query] = rows
+        # Column-wise rows avoid repeating every field name in every row; report.js rebuilds them.
+        datasets[query] = {"columns": columns, "values": [[row[column] for column in columns] for row in rows]}
         empty = '<p class="notice">No observations match this query.</p>' if not rows else ""
         exports = ('<span class="exports" hidden>Download <button type="button" data-export="png">PNG</button> · '
                    '<button type="button" data-export="svg">SVG</button></span>')
@@ -727,7 +732,7 @@ def render(plan: Plan, results: Results) -> str:
         css = css.replace(f'url("fonts/{font.name}")', f'url("data:font/woff2;base64,{encoded}")')
     licenses = " · ".join(download(path.name, "text/plain", path.read_bytes(), path.stem)
                           for path in sorted((ASSETS / "fonts").glob("*-OFL.txt")))
-    data_links = " · ".join(csv_links.values())
+    data_links = " · ".join(csv_files.values())
     script = (ASSETS / "report.js").read_text(encoding="utf-8")
 
     def embedded(value: object) -> str:
