@@ -31,18 +31,20 @@ function renderCharts() {
     const theme = colourScheme.matches ? "dark" : "light";
     await Promise.all(charts.map(async (chart) => {
       const { element, target } = chart;
-      const spec = {
-        ...specs[theme][element.dataset.chart],
+      const authored = specs[theme][element.dataset.chart];
+      // Composite Vega-Lite specs (concat, facet, repeat) keep their authored widths.
+      const composite = ["concat", "hconcat", "vconcat", "facet", "repeat"].some((key) => key in authored);
+      const spec = composite ? { ...authored } : {
+        ...authored,
         width: "container",
         autosize: { type: "fit-x", contains: "padding" },
       };
-      if (target.clientWidth < 500) {
+      if (target.clientWidth < 500 && spec.title) {
         const length = Math.max(20, Math.floor((target.clientWidth - 24) / 9));
-        spec.title = {
-          ...spec.title,
-          text: wrapTitle(spec.title.text, length),
-          subtitle: wrapTitle(spec.title.subtitle, length),
-        };
+        const title = typeof spec.title === "string" ? { text: spec.title } : spec.title;
+        spec.title = { ...title };
+        if (typeof title.text === "string") spec.title.text = wrapTitle(title.text, length);
+        if (typeof title.subtitle === "string") spec.title.subtitle = wrapTitle(title.subtitle, length);
       }
       try {
         if (chart.view) chart.view.finalize();

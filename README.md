@@ -15,11 +15,20 @@ uv run querymd examples/measurements/report.md
 Open `examples/measurements/report.html`. The example uses invented measurements.
 It uses only the included CSV and query library.
 
-To select another series:
+To select other series:
 
 ```bash
-uv run querymd examples/measurements/report.md --param series=beta
+uv run querymd examples/measurements/report.md --param series=alpha,beta
 ```
+
+To rebuild whenever the report, its library files, sources, or evidence change:
+
+```bash
+uv run querymd examples/measurements/report.md --watch
+```
+
+A failed rebuild prints the error, keeps the previous report, and keeps watching.
+Add `--strict` to fail on charts, tables, or parameters the report defines but never uses.
 
 ## Use your own data
 

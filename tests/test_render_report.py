@@ -7,8 +7,12 @@ import io
 import json
 from pathlib import Path
 import re
+import subprocess
+import sys
 import tempfile
+import time
 import unittest
+import warnings
 
 if any(importlib.util.find_spec(name) is None for name in ["querymd", "duckdb", "altair", "vl_convert", "yaml", "markdown_it"]):
     raise unittest.SkipTest("Report dependencies are optional; run uv sync and uv run python -m unittest discover -s tests -v")
@@ -114,6 +118,7 @@ class ReportTest(unittest.TestCase):
         self.config["sources"] = {"history": {"type": "duckdb", "path": database.name}}
         self.config["queries"] = {"channels": "SELECT responses FROM history.events"}
         self.config["charts"] = {}
+        del self.config["parameters"]
         self.write_report("# Database\n\n{{ table:channels }}\n")
         before = database.read_bytes()
         reporter.build(self.report, self.output, {})
@@ -218,6 +223,160 @@ class ReportTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "cannot include other files"):
             reporter.build(self.report, self.output, {})
 
+    def test_vega_lite_chart_gets_query_data_and_theme(self):
+        layered = {"layer": [{"mark": "bar", "encoding": {"x": {"field": "channel", "type": "ordinal"},
+                                                          "y": {"field": "responses", "type": "quantitative"}}},
+                             {"mark": {"type": "rule", "color": "#e5484d"},
+                              "encoding": {"y": {"datum": 4}}}],
+                   "title": "Responses with threshold",
+                   "config": {"axis": {"labelFontSize": 13}}}
+        self.config["charts"]["layered"] = {"query": "channels", "vega_lite": layered}
+        self.write_report("{{ chart:errors }}\n\n{{ chart:layered }}\n")
+        page = reporter.build(self.report, self.output, {})
+        self.assertTrue(attachment(page, "layered.png").startswith(b"\x89PNG"))
+        specs = json.loads(re.search(r'id="chart-specs">(.*?)</script>', page.read_text(encoding="utf-8"))[1])
+        dark = json.loads(re.search(r'id="chart-dark-specs">(.*?)</script>', page.read_text(encoding="utf-8"))[1])
+        spec = specs["layered"]
+        self.assertEqual([row["channel"] for row in spec["data"]["values"]], [1, 2])
+        self.assertEqual(spec["config"]["axis"]["labelFontSize"], 13)
+        self.assertEqual(spec["config"]["axis"]["gridColor"], "#e8e8e8")
+        self.assertEqual(dark["layered"]["config"]["background"], "#1B1B1B")
+        self.assertEqual(spec["layer"], layered["layer"])
+
+        for bad, message in [({"data": {"url": "x.csv"}, "mark": "bar"}, "cannot declare data"),
+                             ({"layer": [{"data": {"url": "https://example.com/x.csv"}, "mark": "bar"}]},
+                              "cannot declare data")]:
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, message):
+                reporter.chart_spec({"query": "channels", "vega_lite": bad}, [], [])
+        with self.assertRaisesRegex(ValueError, "remove x"):
+            reporter.chart_spec({"query": "channels", "vega_lite": {"mark": "bar"}, "x": "channel"}, [], [])
+        self.config["charts"]["layered"]["vega_lite"] = {"mark": "nonsense"}
+        del self.config["charts"]["errors"]
+        self.write_report("{{ chart:layered }}\n")
+        with self.assertRaisesRegex(ValueError, "Chart layered: Vega-Lite to PNG conversion failed: TypeError"):
+            reporter.build(self.report, self.output, {})
+
+    def test_list_parameters_bind_as_lists(self):
+        self.config["parameters"] = {"groups": ["A"]}
+        self.config["queries"] = {"channels": "SELECT group_id, channel, responses FROM events "
+                                              "WHERE group_id IN (SELECT unnest($groups)) ORDER BY ALL"}
+        self.config["charts"] = {}
+        self.write_report("{{ table:channels }}\n")
+
+        def groups(overrides):
+            page = reporter.build(self.report, self.output, overrides)
+            return [row["group_id"] for row in csv.DictReader(io.StringIO(attachment(page, "channels.csv").decode()))]
+
+        self.assertEqual(groups({}), ["A", "A"])
+        self.assertEqual(groups({"groups": "A,B"}), ["A", "A", "B"])
+        self.assertEqual(groups({"groups": "B"}), ["B"])
+        self.assertEqual(groups({"groups": ["B", "A"]}), ["A", "A", "B"])
+        self.assertEqual(groups({"groups": None}), [])
+        provenance = json.loads(attachment(self.output, "provenance.json"))
+        self.assertEqual(provenance["parameters"]["groups"], [])
+        with self.assertRaisesRegex(ValueError, "mixes value types"):
+            reporter.build(self.report, self.output, {"groups": ["A", 1]})
+        with self.assertRaisesRegex(ValueError, "list of scalars"):
+            reporter.build(self.report, self.output, {"groups": [["A"]]})
+        self.assertEqual(reporter.parameter_value("ids", "1, 2", [0]), [1, 2])
+
+    def test_table_definitions_format_label_and_align_columns(self):
+        self.config["tables"] = {
+            "channel_table": {"query": "channels",
+                              "columns": {"error_pct": {"format": ".1f", "label": "Error %"},
+                                          "responses": ",d"}},
+        }
+        self.config["queries"]["ratios"] = "SELECT 0.1 + 0.2 AS ratio, 20.0 AS whole, 'x' AS label"
+        self.write_report("{{ chart:errors }}\n\n{{ table:channel_table }}\n\n{{ table:ratios }}\n")
+        content = reporter.build(self.report, self.output, {}).read_text(encoding="utf-8")
+        self.assertIn("<th scope='col' class='num'>Error %</th>", content)
+        self.assertIn("<td class='num'>20.0</td>", content)
+        self.assertIn("<td class='num'>0.3</td>", content)
+        self.assertIn("<td>x</td>", content)
+        self.assertNotIn("0.30000000000000004", content.split("<footer>")[0])
+        rows = list(csv.DictReader(io.StringIO(attachment(self.output, "channels.csv").decode())))
+        self.assertEqual(rows[0]["error_pct"], "20.0")
+
+        self.config["tables"]["channel_table"]["columns"] = {"missing": ".1f"}
+        self.config["charts"] = {}
+        self.write_report("{{ table:channel_table }}\n")
+        with self.assertRaisesRegex(ValueError, "unknown columns missing"):
+            reporter.build(self.report, self.output, {})
+        self.config["tables"]["channel_table"]["columns"] = {"error_pct": ",d"}
+        self.write_report("{{ table:channel_table }}\n")
+        with self.assertRaisesRegex(ValueError, "cannot apply"):
+            reporter.build(self.report, self.output, {})
+        self.config["tables"] = {"ratios": {"query": "channels"}}
+        self.write_report("{{ table:ratios }}\n")
+        with self.assertRaisesRegex(ValueError, "shares its name"):
+            reporter.build(self.report, self.output, {})
+
+    def test_unused_definitions_warn_and_are_not_rendered(self):
+        library = self.root / "charts.yml"
+        library.write_text(yaml.safe_dump({"charts": {"library_only": {"query": "channels", "x": "channel",
+                                                                       "y": "responses"}}}), encoding="utf-8")
+        self.config["include"] = ["charts.yml"]
+        self.config["charts"]["forgotten"] = {"query": "channels", "x": "channel", "y": "errors"}
+        self.config["parameters"]["unused"] = 1
+        self.write_report()
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            page = reporter.build(self.report, self.output, {})
+        messages = sorted(str(item.message) for item in caught
+                          if issubclass(item.category, reporter.UnusedDefinitionWarning))
+        self.assertEqual(len(messages), 2)
+        self.assertIn("Chart forgotten", messages[0])
+        self.assertIn("Parameter unused", messages[1])
+        content = page.read_text(encoding="utf-8")
+        self.assertIn('download="errors.png"', content)
+        self.assertNotIn('download="forgotten.png"', content)
+        self.assertNotIn('download="library_only.png"', content)
+
+        previous = page.read_bytes()
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", reporter.UnusedDefinitionWarning)
+            with self.assertRaises(reporter.UnusedDefinitionWarning):
+                reporter.build(self.report, self.output, {})
+        self.assertEqual(previous, page.read_bytes())
+        strict = subprocess.run([sys.executable, "-m", "querymd", str(self.report), "--strict"],
+                                capture_output=True, text=True)
+        self.assertEqual(strict.returncode, 1)
+        self.assertIn("Chart forgotten", strict.stderr)
+
+    def test_watch_tracks_inputs_and_rebuilds(self):
+        library = self.root / "library.yml"
+        evidence = self.root / "extract.txt"
+        evidence.write_text("v1\n", encoding="utf-8")
+        library.write_text(yaml.safe_dump({"queries": {"extra": "SELECT 1 AS one"}, "evidence": ["extract.txt"]}),
+                           encoding="utf-8")
+        self.config["include"] = ["library.yml"]
+        self.write_report()
+        self.assertEqual(reporter.watched_files(self.report, set()),
+                         {self.report, library, self.root / "events.csv", evidence})
+        self.report.write_text("no report block", encoding="utf-8")
+        self.assertEqual(reporter.watched_files(self.report, {library}), {self.report, library})
+        self.write_report()
+
+        process = subprocess.Popen([sys.executable, "-m", "querymd", str(self.report), "--watch"],
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(process.wait)
+        self.addCleanup(process.stderr.close)
+        self.addCleanup(process.stdout.close)
+        self.addCleanup(process.kill)
+        self.assertEqual(process.stdout.readline().strip(), str(self.output))
+        first = attachment(self.output, "channels.csv")
+        time.sleep(0.2)
+        with (self.root / "events.csv").open("a", encoding="utf-8") as handle:
+            handle.write("A,3,7,0\n")
+        self.assertEqual(process.stdout.readline().strip(), str(self.output))
+        self.assertNotEqual(first, attachment(self.output, "channels.csv"))
+        self.config["queries"]["channels"] = "SELECT broken FROM"
+        self.write_report()
+        deadline = time.time() + 30
+        while "Report failed" not in (line := process.stderr.readline()) and time.time() < deadline:
+            pass
+        self.assertIn("Report failed", line)
+        self.assertIsNone(process.poll())
 
 if __name__ == "__main__":
     unittest.main()
