@@ -7,10 +7,15 @@
   "additionalProperties": false,
   "properties": {
     "title": {"type": "string", "description": "Report title; defaults to the Markdown file name."},
+    "base_dir": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Base directory for include paths, relative to the report. Defaults to the report directory. Reports only."
+    },
     "include": {
       "type": "array",
       "items": {"type": "string"},
-      "description": "Library files to include, relative to the report. Reports only; library files cannot include others."
+      "description": "Library files to include, relative to base_dir or the report directory. Reports only; library files cannot include others."
     },
     "parameters": {
       "type": "object",

@@ -5,8 +5,21 @@ parameters. They are never interpolated into SQL text.
 
 Each report starts with a fenced `report` YAML block containing `title`, `parameters`,
 and an `include` list of library files, local `sources`, `queries`, or `charts`, or both.
-Include paths are relative to the Markdown file. Each library file resolves its own source
-paths relative to itself. Local source paths are relative to the authored Markdown file.
+Include paths are relative to the Markdown file by default. Set `base_dir` to share a directory
+across the include list. Relative `base_dir` paths resolve from the Markdown file's directory.
+Absolute paths also work. For example:
+
+```yaml
+base_dir: ../queries/robot-channels
+include:
+- error-types.yml
+- monthly-error-rate.yml
+- monthly-activity.yml
+```
+
+`base_dir` affects only includes and is a report-only setting. Each library file resolves its
+source and evidence paths relative to itself. Local source and evidence paths remain relative
+to the authored Markdown file. The resolved definition download omits `base_dir` and `include`.
 
 Library files can define `sources`, `queries`, `charts`, `tables`, `parameters`, and `evidence`.
 Both are checked against [`report.schema.json`](../src/querymd/report.schema.json); unknown

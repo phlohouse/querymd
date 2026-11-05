@@ -264,6 +264,56 @@ class ReportTest(unittest.TestCase):
         reporter.build(self.report, self.output, {})
         self.assertEqual(rows, list(csv.DictReader(io.StringIO(attachment(page, "channels.csv").decode()))))
 
+    def test_include_base_dir_preserves_paths_watch_and_resolved_download(self):
+        library = self.root / "shared/queries"
+        (library / "data").mkdir(parents=True)
+        library_data = library / "data/events.csv"
+        library_data.write_text("responses,errors\n4,1\n", encoding="utf-8")
+        library_evidence = library / "proof.txt"
+        library_evidence.write_text("library evidence", encoding="utf-8")
+        report_evidence = self.root / "proof.txt"
+        report_evidence.write_text("report evidence", encoding="utf-8")
+        definition = library / "counts.yml"
+        definition.write_text(yaml.safe_dump({
+            "sources": {"library_events": {"type": "csv", "path": "data/events.csv"}},
+            "queries": {"library_counts": "SELECT responses, errors FROM library_events"},
+            "evidence": ["proof.txt"],
+        }), encoding="utf-8")
+        self.config.update(base_dir="shared/queries", include=["counts.yml"], evidence=["proof.txt"])
+        self.write_report()
+        for directory in ["shared/queries", str(library)]:
+            composed, definitions = reporter.compose_report(self.config | {"base_dir": directory}, self.root)
+            self.assertEqual(definitions[0]["path"], str(definition))
+            self.assertEqual(composed["sources"]["events"]["path"], str(self.root / "events.csv"))
+            self.assertEqual(composed["sources"]["library_events"]["path"], str(library_data))
+        self.assertEqual(reporter.watched_files(self.report, set()), {
+            self.report, definition, self.root / "events.csv", library_data, library_evidence, report_evidence,
+        })
+        page = reporter.build(self.report, self.output, {})
+        expected = attachment(page, "library_counts.csv")
+        self.assertEqual(list(csv.DictReader(io.StringIO(expected.decode()))), [{"responses": "4", "errors": "1"}])
+        resolved = attachment(page, "resolved-report.md").decode()
+        config, _ = reporter.parse_report(resolved)
+        self.assertNotIn("include", config)
+        self.assertNotIn("base_dir", config)
+        definition.unlink()
+        exported = self.root / "exported"
+        exported.mkdir()
+        report = exported / "report.md"
+        report.write_text(resolved, encoding="utf-8")
+        rebuilt = reporter.build(report, exported / "report.html", {})
+        self.assertEqual(attachment(rebuilt, "library_counts.csv"), expected)
+
+    def test_include_base_dir_rejects_invalid_values_and_library_setting(self):
+        for value in [None, 1, [], {}, ""]:
+            with self.subTest(base_dir=value), self.assertRaisesRegex(ValueError, "base_dir"):
+                reporter.parse_report("```report\n" + yaml.safe_dump(self.config | {"base_dir": value}) + "```\n")
+        (self.root / "library.yml").write_text("base_dir: .\n", encoding="utf-8")
+        self.config["include"] = ["library.yml"]
+        self.write_report()
+        with self.assertRaisesRegex(ValueError, "library definitions.*base_dir"):
+            reporter.build(self.report, self.output, {})
+
     def test_library_query_override_and_definition_hash(self):
         block = self.root / "channels.yml"
         self.config["sources"]["events"]["path"] = "unavailable-default.csv"

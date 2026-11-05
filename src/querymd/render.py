@@ -96,6 +96,7 @@ def compose_report(config: dict, base: Path) -> tuple[dict, list]:
     includes = config.get("include", [])
     if not isinstance(includes, list) or any(not isinstance(path, str) for path in includes):
         raise ValueError("include must be a list of YAML file paths")
+    include_base = base / config.get("base_dir", ".")
     merged = {key: {} for key in DEFINITIONS}
     merged["evidence"] = []
     definitions = []
@@ -126,12 +127,12 @@ def compose_report(config: dict, base: Path) -> tuple[dict, list]:
                 merged["evidence"].append(path)
 
     for filename in includes:
-        path = (base / filename).resolve(strict=True)
+        path = (include_base / filename).resolve(strict=True)
         text = path.read_text(encoding="utf-8")
         definition = mapping(yaml.safe_load(text), str(path))
         validate_definition(definition, str(path))
-        if "include" in definition:
-            raise ValueError(f"{path}: library definitions cannot include other files")
+        if "include" in definition or "base_dir" in definition:
+            raise ValueError(f"{path}: library definitions cannot include other files or set base_dir")
         merge(definition, path.parent, str(path), local=False)
         definitions.append({"path": str(path), "sha256": hashlib.sha256(text.encode()).hexdigest()})
     merge(config, base, "report", local=True)
@@ -750,7 +751,7 @@ def render(plan: Plan, results: Results) -> str:
     provenance_link = download("provenance.json", "application/json",
                                json.dumps(provenance, indent=2, default=str).encode(), "Sources and parameters")
     definition_link = download("report.md", "text/markdown", plan.text.encode(), "Report definition")
-    resolved = ({key: value for key, value in plan.config.items() if key != "include"} |
+    resolved = ({key: value for key, value in plan.config.items() if key not in {"include", "base_dir"}} |
                 {"parameters": plan.parameters})
     resolved_text = "```report\n" + yaml.safe_dump(resolved, sort_keys=False) + "```\n\n" + plan.body
     resolved_link = download("resolved-report.md", "text/markdown", resolved_text.encode(), "Resolved definition")
