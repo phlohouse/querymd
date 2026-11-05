@@ -7,8 +7,10 @@ import csv
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from decimal import Decimal
+import glob
 import hashlib
 import html
+import importlib
 import importlib.metadata
 import io
 import json
@@ -16,6 +18,9 @@ import math
 import os
 from pathlib import Path
 import re
+import select
+import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -31,10 +36,16 @@ import yaml
 
 
 NAME = re.compile(r"[a-zA-Z_][a-zA-Z0-9_]*\Z")
+# Inline references: {{ value:query.column }} or {{ param:name }}, each with an optional `| format`.
+INLINE = re.compile(r"\{\{\s*(value|param):([a-zA-Z_][a-zA-Z0-9_]*)(?:\.([^\s|{}]+))?\s*"
+                    r"(?:\|\s*([^{}]*?)\s*)?\}\}")
 REFERENCE = re.compile(r"\{\{\s*(chart|table):([a-zA-Z_][a-zA-Z0-9_]*)\s*\}\}")
 ASSETS = Path(__file__).parent / "assets"
 SCHEMA = Path(__file__).parent / "report.schema.json"
 DEFINITIONS = ("sources", "queries", "charts", "tables", "parameters")
+FILE_SOURCES = {"csv", "parquet", "json"}
+SOURCE_TYPES = FILE_SOURCES | {"duckdb", "iceberg"}
+GLOB_CHARACTERS = re.compile(r"[*?\[]")
 SCALARS = (str, int, float, bool, date, type(None))
 BUILT_IN_CHART_FIELDS = {
     "type", "x", "y", "series", "title", "subtitle", "x_label", "y_label", "y_format", "y_lower", "y_upper",
@@ -210,6 +221,72 @@ def fingerprint(path: Path, *, hash_content: bool) -> dict:
     return record
 
 
+def iceberg_metadata(path: Path) -> Path:
+    """The metadata file an Iceberg source reads, which pins one snapshot of the table."""
+    if path.is_file():
+        if not path.name.endswith(".metadata.json"):
+            raise ValueError(f"Iceberg path must be a table directory or a .metadata.json file: {path}")
+        return path
+    hint = path / "metadata" / "version-hint.text"
+    if not hint.is_file():
+        raise ValueError(f"Iceberg table {path} has no metadata/version-hint.text; set path to a specific "
+                         "metadata/*.metadata.json file, which also pins the snapshot the report reads")
+    version = hint.read_text(encoding="utf-8").strip()
+    metadata = path / "metadata" / (version if version.endswith(".metadata.json") else f"v{version}.metadata.json")
+    return metadata.resolve(strict=True)
+
+
+def source_files(source: dict, base: Path) -> list[Path]:
+    """The files a source reads: every match of a glob pattern, or the metadata file of an Iceberg table."""
+    text = source["path"]
+    if source.get("type") in FILE_SOURCES and GLOB_CHARACTERS.search(text):
+        pattern = text if Path(text).is_absolute() else str(base / text)
+        matches = sorted({Path(match).resolve() for match in glob.glob(pattern, recursive=True)
+                          if Path(match).is_file()})
+        if not matches:
+            raise ValueError(f"No files match {text}")
+        return matches
+    path = (base / text).resolve(strict=True)
+    return [iceberg_metadata(path)] if source.get("type") == "iceberg" else [path]
+
+
+def load_extension(connection: duckdb.DuckDBPyConnection, name: str) -> None:
+    """Load a DuckDB extension from its PyPI package when installed, else from DuckDB's own repository."""
+    try:
+        package = importlib.import_module(f"duckdb_extension_{name}")
+    except ImportError:
+        package = None
+    if package is not None:
+        binary = Path(package.__file__).parent / "extensions" / f"v{duckdb.__version__}" / f"{name}.duckdb_extension"
+        if not binary.is_file():
+            installed = importlib.metadata.version(f"duckdb-extension-{name}")
+            raise ValueError(f"duckdb-extension-{name} {installed} does not match DuckDB {duckdb.__version__}; "
+                             f"install duckdb-extension-{name}=={duckdb.__version__}")
+        connection.execute(f"LOAD '{str(binary).replace(chr(39), chr(39) * 2)}'")
+        return
+    try:
+        connection.execute(f"LOAD {name}")
+    except duckdb.Error as error:
+        raise ValueError(f"Iceberg sources need DuckDB's {name} extension; install querymd[iceberg] "
+                         f"or run INSTALL {name} in DuckDB once ({error})") from error
+
+
+def source_record(source: dict, files: list[Path], kind: str) -> dict:
+    hashed = kind in FILE_SOURCES | {"iceberg"}
+    prints = [fingerprint(path, hash_content=hashed) for path in files]
+    if kind == "iceberg":
+        metadata = json.loads(files[0].read_text(encoding="utf-8"))
+        return prints[0] | {"type": kind, "table": metadata.get("location"),
+                            "snapshot_id": metadata.get("current-snapshot-id")}
+    if len(files) == 1 and not GLOB_CHARACTERS.search(source["path"]):
+        return prints[0] | {"type": kind}
+    return {"type": kind, "pattern": source["path"], "files": prints}
+
+
+def record_paths(record: dict) -> list[Path]:
+    return [Path(item["path"]) for item in record.get("files", [record])]
+
+
 def load_sources(connection: duckdb.DuckDBPyConnection, sources: dict, base: Path) -> dict:
     records = {}
     for name, source in sources.items():
@@ -217,19 +294,31 @@ def load_sources(connection: duckdb.DuckDBPyConnection, sources: dict, base: Pat
         source = mapping(source, f"Source {name}")
         if "path" not in source:
             raise ValueError(f"Source {name}: missing required field path")
-        path = (base / source["path"]).resolve(strict=True)
-        if source.get("type") not in {"csv", "duckdb"}:
-            raise ValueError(f"Source {name}: type must be csv or duckdb")
-        before = fingerprint(path, hash_content=source["type"] == "csv")
-        if source["type"] == "csv":
-            connection.read_csv(str(path), header=True).create(name)
+        kind = source.get("type")
+        if kind not in SOURCE_TYPES:
+            raise ValueError(f"Source {name}: type must be one of {', '.join(sorted(SOURCE_TYPES))}")
+        files = source_files(source, base)
+        before = source_record(source, files, kind)
+        paths = [str(path) for path in files]
+        # Every source is read into memory before external access is switched off below.
+        if kind == "csv":
+            connection.read_csv(paths, header=True).create(name)
+        elif kind == "parquet":
+            connection.read_parquet(paths).create(name)
+        elif kind == "json":
+            connection.read_json(paths).create(name)
+        elif kind == "iceberg":
+            load_extension(connection, "avro")
+            load_extension(connection, "iceberg")
+            connection.execute(f'CREATE TABLE "{name}" AS SELECT * FROM iceberg_scan($metadata)',
+                               {"metadata": paths[0]})
         else:
             # ATTACH does not support bound paths; escape the SQL literal and validate the alias.
-            literal = str(path).replace("'", "''")
+            literal = paths[0].replace("'", "''")
             connection.execute(f'ATTACH \'{literal}\' AS "{name}" (READ_ONLY)')
-        if before != fingerprint(path, hash_content=source["type"] == "csv"):
-            raise ValueError(f"Source changed while loading: {path}")
-        records[name] = before | {"type": source["type"]}
+        if before != source_record(source, files, kind):
+            raise ValueError(f"Source changed while loading: {source['path']}")
+        records[name] = before
     connection.execute("SET enable_external_access = false")
     connection.execute("SET lock_configuration = true")
     return records
@@ -458,6 +547,12 @@ def cell_text(value: object, spec: str | None, label: str) -> str:
     if value is None:
         return "—"
     if spec is not None:
+        if isinstance(value, str) and re.search(r"%[a-zA-Z]", spec):
+            # Query dates arrive as ISO text; strftime formats such as `%d %b %Y` apply to the date.
+            try:
+                value = datetime.fromisoformat(value)
+            except ValueError:
+                pass
         try:
             return format(value, spec)
         except (TypeError, ValueError) as error:
@@ -526,6 +621,53 @@ def references(tokens: list) -> list:
     return found
 
 
+def inline_references(tokens: list) -> list:
+    """Find `{{ value:query.column }}` and `{{ param:name }}` in text, leaving code literal."""
+    found = []
+    for token in tokens:
+        if token.type != "inline":
+            continue
+        for child in token.children or []:
+            if child.type == "text":
+                found.extend(INLINE.finditer(child.content))
+    return found
+
+
+def inline_text(match: re.Match, plan: "Plan", results: "Results") -> str:
+    """The formatted text for one inline reference."""
+    kind, name, column, spec = match.groups()
+    spec = spec or None
+    if kind == "param":
+        value = plan.parameters[name]
+        label = f"Parameter {name}"
+        if isinstance(value, list):
+            return ", ".join(cell_text(item, spec, label) for item in value)
+        return cell_text(value, spec, label)
+    columns, rows = results.rows[name]
+    label = f"Value {name}.{column}"
+    if column not in columns:
+        raise ValueError(f"{label}: query {name} has no column {column}; it returns {', '.join(columns)}")
+    if len(rows) != 1:
+        raise ValueError(f"{label}: query {name} returns {len(rows):,} rows; "
+                         "inline values need a query that returns exactly one row")
+    return cell_text(rows[0][column], spec, label)
+
+
+def substitute_inline(tokens: list, plan: "Plan", results: "Results") -> list:
+    """Copies of the tokens with inline references replaced by their formatted values."""
+    replaced = []
+    for token in tokens:
+        if token.type == "inline" and token.children and any(
+                child.type == "text" and INLINE.search(child.content) for child in token.children):
+            token = copy.copy(token)
+            token.children = [copy.copy(child) for child in token.children]
+            for child in token.children:
+                if child.type == "text":
+                    child.content = INLINE.sub(lambda match: inline_text(match, plan, results), child.content)
+        replaced.append(token)
+    return replaced
+
+
 @dataclass
 class Plan:
     """A resolved report: composed definitions, effective parameters and parsed Markdown."""
@@ -539,6 +681,7 @@ class Plan:
     markdown: MarkdownIt
     tokens: list
     found: list
+    inline: list
 
     @property
     def queries(self) -> dict:
@@ -587,7 +730,18 @@ def resolve(report: Path, overrides: dict) -> Plan:
         parameters[name] = parameter_value(name, overrides.get(name, default), default)
     markdown = MarkdownIt("commonmark", {"html": False}).enable("table")
     tokens = markdown.parse(body)
-    plan = Plan(report, text, body, config, definitions, local, parameters, markdown, tokens, references(tokens))
+    plan = Plan(report, text, body, config, definitions, local, parameters, markdown, tokens,
+                references(tokens), inline_references(tokens))
+    for match in plan.inline:
+        kind, name, column, _ = match.groups()
+        if kind == "param" and name not in parameters:
+            raise ValueError(f"Unknown parameter reference: {match[0]}")
+        if kind == "param" and column:
+            raise ValueError(f"Parameter references take no column: {match[0]}")
+        if kind == "value" and name not in config["queries"]:
+            raise ValueError(f"Unknown query in value reference: {match[0]}")
+        if kind == "value" and not column:
+            raise ValueError(f"Value references need a column, as in {{{{ value:{name}.column }}}}: {match[0]}")
     for name, sql in plan.queries.items():
         named(name)
         if not isinstance(sql, str):
@@ -635,8 +789,10 @@ def warn_unused(plan: Plan, results: Results) -> None:
         for name in sorted(plan.local[kind + "s"] - {name for k, name in plan.referenced if k == kind}):
             warnings.warn(f"{kind.capitalize()} {name} is defined in the report but never referenced; "
                           f"add {{{{ {kind}:{name} }}}} or remove it", UnusedDefinitionWarning, stacklevel=3)
-    for name in sorted(plan.local["parameters"] - results.used_parameters):
-        warnings.warn(f"Parameter {name} is defined in the report but no query uses ${name}",
+    mentioned = {match[2] for match in plan.inline if match[1] == "param"}
+    for name in sorted(plan.local["parameters"] - results.used_parameters - mentioned):
+        warnings.warn(f"Parameter {name} is defined in the report but neither a query (${name}) "
+                      f"nor the text ({{{{ param:{name} }}}}) uses it",
                       UnusedDefinitionWarning, stacklevel=3)
 
 
@@ -724,7 +880,7 @@ def render(plan: Plan, results: Results) -> str:
         chart_html[name] = (f'<figure><div class="viz" data-chart="{name}">{fallback}</div>{empty}'
                             f'<figcaption>{exports}</figcaption></figure>' +
                             workings(plan.queries[query], csv_links[query]))
-    tokens = copy.copy(plan.tokens)
+    tokens = substitute_inline(plan.tokens, plan, results)
     for index, kind, name in plan.found:
         if kind == "chart":
             replacement = chart_html[name]
@@ -809,7 +965,7 @@ def build(report: Path, output: Path, overrides: dict) -> Path:
     plan = resolve(report, overrides)
     results = execute(plan)
     for record in [*results.sources.values(), *results.evidence]:
-        if Path(record["path"]) == output:
+        if output in record_paths(record):
             raise ValueError("Output must not replace an input source or evidence file")
     warn_unused(plan, results)
     page = render(plan, results)
@@ -840,8 +996,175 @@ def check(report: Path, overrides: dict) -> dict:
     for name in sorted(set(plan.tables) | {name for kind, name in plan.referenced if kind == "table"}):
         query, columns, limit = table_settings(name, plan.tables, plan.queries)
         table_html(*results.rows[query], columns, name, limit)
+    for match in plan.inline:
+        inline_text(match, plan, results)
     return {"queries": len(plan.queries), "rows": sum(len(rows) for _, rows in results.rows.values()),
-            "charts": len(plan.charts), "tables": len(plan.tables), "references": len(plan.found)}
+            "charts": len(plan.charts), "tables": len(plan.tables), "references": len(plan.found),
+            "values": len(plan.inline)}
+
+
+BROWSERS = ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "chrome",
+            "microsoft-edge", "microsoft-edge-stable", "msedge"]
+BROWSER_PATHS = [
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    "/Applications/Chromium.app/Contents/MacOS/Chromium",
+    "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+    r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+    r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+    r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+]
+# Paper sizes in inches, as the DevTools protocol takes them.
+PAPER = {"a4": (8.27, 11.69), "letter": (8.5, 11.0)}
+
+
+def find_browser() -> str:
+    """Chrome, Chromium or Edge: QUERYMD_BROWSER if set, else the first one found."""
+    configured = os.environ.get("QUERYMD_BROWSER")
+    if configured:
+        if not (shutil.which(configured) or Path(configured).is_file()):
+            raise ValueError(f"QUERYMD_BROWSER is set to {configured!r}, which is not an executable")
+        return shutil.which(configured) or configured
+    for name in BROWSERS:
+        if found := shutil.which(name):
+            return found
+    for path in BROWSER_PATHS:
+        if Path(path).is_file():
+            return path
+    raise ValueError("PDF output needs Chrome, Chromium or Edge; install one or set QUERYMD_BROWSER to its path")
+
+
+class DevTools:
+    """A minimal Chrome DevTools Protocol client over --remote-debugging-pipe (POSIX only)."""
+
+    def __init__(self, browser: str, profile: str, timeout: float):
+        # Chrome reads commands from fd 3 and writes replies to fd 4.
+        self.commands_read, self.commands_write = os.pipe()
+        self.replies_read, self.replies_write = os.pipe()
+        arguments = [browser, "--headless", "--remote-debugging-pipe", f"--user-data-dir={profile}",
+                     "--no-first-run", "--no-default-browser-check", "--disable-gpu", "--disable-extensions",
+                     "--disable-background-networking", "--mute-audio", "about:blank"]
+        if os.geteuid() == 0:
+            # Chrome's sandbox refuses to run as root, as in many containers.
+            arguments.insert(1, "--no-sandbox")
+
+        def descriptors() -> None:
+            # Move both ends clear of 3 and 4 first, so one dup2 cannot overwrite the other.
+            commands, replies = os.dup(self.commands_read), os.dup(self.replies_write)
+            commands, replies = os.dup2(commands, 100), os.dup2(replies, 101)
+            os.dup2(commands, 3)
+            os.dup2(replies, 4)
+
+        # pass_fds keeps 3 and 4 open: subprocess closes other descriptors after preexec_fn runs.
+        self.process = subprocess.Popen(arguments, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                        stderr=None if os.environ.get("QUERYMD_BROWSER_DEBUG")
+                                        else subprocess.DEVNULL,
+                                        pass_fds=(3, 4, self.commands_read, self.replies_write),
+                                        preexec_fn=descriptors)
+        os.close(self.commands_read)
+        os.close(self.replies_write)
+        self.deadline = time.monotonic() + timeout
+        self.buffer = b""
+        self.events = []
+        self.next_id = 0
+
+    def receive(self) -> dict:
+        while b"\0" not in self.buffer:
+            remaining = self.deadline - time.monotonic()
+            if remaining <= 0:
+                raise ValueError("PDF output timed out waiting for the browser")
+            ready, _, _ = select.select([self.replies_read], [], [], remaining)
+            if ready:
+                chunk = os.read(self.replies_read, 1 << 20)
+                if not chunk:
+                    raise ValueError("The browser exited before the PDF was ready")
+                self.buffer += chunk
+        message, self.buffer = self.buffer.split(b"\0", 1)
+        return json.loads(message)
+
+    def send(self, method: str, params: dict | None = None, session: str | None = None) -> dict:
+        self.next_id += 1
+        message = {"id": self.next_id, "method": method, "params": params or {}}
+        if session:
+            message["sessionId"] = session
+        os.write(self.commands_write, json.dumps(message).encode() + b"\0")
+        while True:
+            reply = self.receive()
+            if reply.get("id") == self.next_id:
+                if "error" in reply:
+                    raise ValueError(f"Browser refused {method}: {reply['error'].get('message')}")
+                return reply.get("result", {})
+            self.events.append(reply)
+
+    def wait_for(self, method: str) -> None:
+        while not any(event.get("method") == method for event in self.events):
+            self.events.append(self.receive())
+
+    def close(self) -> None:
+        try:
+            os.write(self.commands_write, json.dumps({"id": 0, "method": "Browser.close"}).encode() + b"\0")
+        except OSError:
+            pass
+        for descriptor in (self.commands_write, self.replies_read):
+            os.close(descriptor)
+        try:
+            self.process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+            self.process.wait()
+
+
+def pdf_bytes(html_path: Path, paper: str, timeout: float) -> bytes:
+    """Print a generated report with a headless browser, using its print styles."""
+    if os.name != "posix":
+        raise ValueError("PDF output currently needs Linux or macOS; print the HTML from a browser instead")
+    width, height = PAPER[paper]
+    with tempfile.TemporaryDirectory(prefix="querymd-browser-") as profile:
+        browser = DevTools(find_browser(), profile, timeout)
+        try:
+            target = browser.send("Target.createTarget", {"url": "about:blank"})["targetId"]
+            session = browser.send("Target.attachToTarget", {"targetId": target, "flatten": True})["sessionId"]
+            browser.send("Page.enable", session=session)
+            browser.send("Page.navigate", {"url": html_path.as_uri()}, session=session)
+            browser.wait_for("Page.loadEventFired")
+            details = browser.send("Runtime.evaluate", {
+                "expression": "document.fonts.ready.then(() => [document.title, "
+                              "document.querySelector('footer code')?.textContent || ''])",
+                "awaitPromise": True, "returnByValue": True}, session=session)["result"]["value"]
+            title, snapshot = (html.escape(part) for part in details)
+            style = "width:100%;font:8px sans-serif;color:#646464;padding:0 0.6in;display:flex;"
+            footer = (f'<div style="{style}"><span style="flex:1">{title} · Snapshot {snapshot}</span>'
+                      '<span>Page <span class="pageNumber"></span> of <span class="totalPages"></span></span></div>')
+            result = browser.send("Page.printToPDF", {
+                "paperWidth": width, "paperHeight": height, "printBackground": True,
+                "marginTop": 0.6, "marginBottom": 0.75, "marginLeft": 0.6, "marginRight": 0.6,
+                "displayHeaderFooter": True, "headerTemplate": "<span></span>", "footerTemplate": footer,
+            }, session=session)
+        finally:
+            browser.close()
+    return base64.b64decode(result["data"])
+
+
+def write_pdf(html_path: Path, pdf: Path, *, paper: str = "a4", timeout: float = 120) -> Path:
+    """Print a generated HTML report to PDF, replacing only PDFs a browser printed."""
+    html_path = html_path.resolve(strict=True)
+    pdf = pdf.resolve()
+    if pdf.suffix.lower() != ".pdf" or pdf.is_dir() or pdf == html_path:
+        raise ValueError("PDF output must be a .pdf file separate from the HTML report")
+    if paper not in PAPER:
+        raise ValueError(f"Paper must be one of {', '.join(PAPER)}")
+    if pdf.exists():
+        with pdf.open("rb") as handle:
+            existing = handle.read()
+        # Chrome and Edge both print through Skia; anything else may be someone's own document.
+        if not existing.startswith(b"%PDF") or b"Skia/PDF" not in existing:
+            raise ValueError(f"Refusing to replace a PDF not printed by this renderer: {pdf}")
+    data = pdf_bytes(html_path, paper, timeout)
+    pdf.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=pdf.parent, prefix=".report-") as temporary:
+        staged = Path(temporary) / "report.pdf"
+        staged.write_bytes(data)
+        staged.replace(pdf)
+    return pdf
 
 
 def watched_files(report: Path, previous: set) -> set:
@@ -853,8 +1176,17 @@ def watched_files(report: Path, previous: set) -> set:
     except (OSError, ValueError, yaml.YAMLError):
         return previous | {report}
     paths = {report} | {Path(item["path"]) for item in definitions}
-    paths |= {(report.parent / source["path"]).resolve() for source in config["sources"].values()
-              if isinstance(source, dict) and isinstance(source.get("path"), str)}
+    for source in config["sources"].values():
+        if isinstance(source, dict) and isinstance(source.get("path"), str):
+            hint = (report.parent / source["path"]) / "metadata" / "version-hint.text"
+            if source.get("type") == "iceberg" and hint.is_file():
+                # A new snapshot moves the hint, not the metadata file it pointed to.
+                paths.add(hint.resolve())
+            try:
+                paths |= set(source_files(source, report.parent))
+            except (OSError, ValueError):
+                # A pattern with no matches yet, or a missing file: watch the literal path.
+                paths.add((report.parent / source["path"]).resolve())
     paths |= {Path(path) for path in config.get("evidence", [])}
     return paths
 
@@ -924,7 +1256,7 @@ def check_main(arguments: list) -> None:
     if not run_with_warnings(action, strict=args.strict, failure="Check failed"):
         sys.exit(1)
     print(f"OK: {summary['queries']} queries ({summary['rows']:,} rows), {summary['charts']} charts, "
-          f"{summary['tables']} tables, {summary['references']} references")
+          f"{summary['tables']} tables, {summary['references']} references, {summary['values']} inline values")
 
 
 def main() -> None:
@@ -941,6 +1273,9 @@ def main() -> None:
     common_arguments(parser)
     parser.add_argument("-o", "--output", type=Path,
                         help="HTML output file; defaults to the report's name with an .html extension")
+    parser.add_argument("--pdf", nargs="?", const="", metavar="PDF",
+                        help="also print a PDF with Chrome, Chromium or Edge; defaults to the HTML name with .pdf")
+    parser.add_argument("--paper", choices=sorted(PAPER), default="a4", help="PDF paper size (default: a4)")
     parser.add_argument("--watch", action="store_true",
                         help="rebuild whenever the report, its library files, sources or evidence change")
     args = parser.parse_args(arguments)
@@ -949,10 +1284,16 @@ def main() -> None:
     except ValueError as error:
         parser.exit(1, f"Report failed: {error}\n")
     output = args.output or args.report.with_suffix(".html")
+    pdf = None if args.pdf is None else Path(args.pdf) if args.pdf else output.with_suffix(".pdf")
 
     def run() -> bool:
-        return run_with_warnings(lambda: print(build(args.report, output, overrides), flush=True),
-                                 strict=args.strict, failure="Report failed")
+        built = run_with_warnings(lambda: print(build(args.report, output, overrides), flush=True),
+                                  strict=args.strict, failure="Report failed")
+        if not built or pdf is None:
+            return built
+        # The HTML report is already written; a PDF failure leaves the previous PDF in place.
+        return run_with_warnings(lambda: print(write_pdf(output, pdf, paper=args.paper), flush=True),
+                                 strict=False, failure="PDF failed")
 
     if not args.watch:
         if not run():

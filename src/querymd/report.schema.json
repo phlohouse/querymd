@@ -62,8 +62,11 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "type": {"enum": ["csv", "duckdb"]},
-        "path": {"type": "string", "description": "Relative to the file that declares the source."}
+        "type": {"enum": ["csv", "parquet", "json", "duckdb", "iceberg"]},
+        "path": {
+          "type": "string",
+          "description": "Relative to the file that declares the source. csv, parquet and json accept glob patterns; iceberg takes a table directory or a .metadata.json file."
+        }
       }
     },
     "field": {
