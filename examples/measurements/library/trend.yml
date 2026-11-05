@@ -1,3 +1,4 @@
+# yaml-language-server: $schema=../../../src/querymd/report.schema.json
 queries:
   trend: |
     SELECT day, series, value

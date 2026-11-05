@@ -4,7 +4,8 @@ import argparse
 import base64
 import copy
 import csv
-from datetime import date, datetime, timezone
+from dataclasses import dataclass
+from datetime import UTC, date, datetime
 from decimal import Decimal
 import hashlib
 import html
@@ -12,15 +13,18 @@ import importlib.metadata
 import io
 import json
 import math
+import os
 from pathlib import Path
 import re
 import sys
 import tempfile
 import time
+import urllib.parse
 import warnings
 
 import altair as alt
 import duckdb
+import jsonschema
 from markdown_it import MarkdownIt
 import vl_convert
 import yaml
@@ -29,9 +33,19 @@ import yaml
 NAME = re.compile(r"[a-zA-Z_][a-zA-Z0-9_]*\Z")
 REFERENCE = re.compile(r"\{\{\s*(chart|table):([a-zA-Z_][a-zA-Z0-9_]*)\s*\}\}")
 ASSETS = Path(__file__).parent / "assets"
+SCHEMA = Path(__file__).parent / "report.schema.json"
 DEFINITIONS = ("sources", "queries", "charts", "tables", "parameters")
 SCALARS = (str, int, float, bool, date, type(None))
 BUILT_IN_CHART_FIELDS = {"type", "x", "y", "series", "title", "subtitle", "x_label", "y_label", "y_format"}
+# Build-time images and the browser bundle compile with the Vega-Lite version Altair emits.
+VEGA_LITE = ".".join(alt.SCHEMA_VERSION.lstrip("v").split(".")[:2])
+# Characters left literal in percent-encoded data URLs; all are safe inside a double-quoted attribute.
+URL_SAFE = ",.-_:;/=+!*()~$@?' "
+# Above this many rows a vector fallback outweighs its chart; the print fallback becomes a PNG.
+STATIC_SVG_ROWS = 5_000
+GENERATOR = '<meta name="generator" content="querymd-v1">'
+# Reports written before the rename may still be replaced.
+GENERATOR_MARKERS = (GENERATOR, '<meta name="generator" content="markdown-report-v1">')
 COMPOSITE_CHART_KEYS = {"concat", "hconcat", "vconcat", "facet", "repeat"}
 # Interfere-inspired categorical colours stay consistent across light and dark charts.
 PALETTE = ["#0090ff", "#f76b15", "#30a46c", "#ab6400", "#d6409f", "#00a2c7", "#6e56cf", "#8d8d8d"]
@@ -53,6 +67,18 @@ def mapping(value: object, label: str) -> dict:
     return value
 
 
+def validate_definition(definition: dict, origin: str) -> None:
+    """Check a report block or library file against report.schema.json, naming every problem."""
+    validator = jsonschema.Draft202012Validator(json.loads(SCHEMA.read_text(encoding="utf-8")))
+    # YAML dates are not JSON types; compare their text form, as the schema documents strings.
+    document = json.loads(json.dumps(definition, default=str))
+    problems = sorted(validator.iter_errors(document), key=lambda error: [str(part) for part in error.path])
+    if problems:
+        lines = [f"{'.'.join(str(part) for part in error.path) or '(top level)'}: {error.message}"
+                 for error in problems]
+        raise ValueError(f"{origin} does not match the report schema:\n  " + "\n  ".join(lines))
+
+
 def parse_report(text: str) -> tuple[dict, str]:
     match = re.match(r"\A\s*```report\s*\n(.*?)\n```[^\S\n]*(?:\n|$)", text, re.S)
     if not match:
@@ -60,6 +86,7 @@ def parse_report(text: str) -> tuple[dict, str]:
     config = mapping(yaml.safe_load(match[1]), "Report configuration")
     for key in DEFINITIONS:
         mapping(config.get(key, {}), key)
+    validate_definition(config, "The report block")
     return config, text[match.end():]
 
 
@@ -100,6 +127,7 @@ def compose_report(config: dict, base: Path) -> tuple[dict, list]:
         path = (base / filename).resolve(strict=True)
         text = path.read_text(encoding="utf-8")
         definition = mapping(yaml.safe_load(text), str(path))
+        validate_definition(definition, str(path))
         if "include" in definition:
             raise ValueError(f"{path}: library definitions cannot include other files")
         merge(definition, path.parent, str(path), local=False)
@@ -111,15 +139,48 @@ def compose_report(config: dict, base: Path) -> tuple[dict, list]:
     return config | merged, definitions
 
 
+def converted(name: str, text: str, default: object) -> object:
+    """Convert command-line text to the type of the declared default."""
+    try:
+        if isinstance(default, bool):
+            words = {"true": True, "yes": True, "on": True, "1": True,
+                     "false": False, "no": False, "off": False, "0": False}
+            if text.strip().lower() not in words:
+                raise ValueError("expected true or false")
+            return words[text.strip().lower()]
+        if isinstance(default, int):
+            return int(text)
+        if isinstance(default, float):
+            return float(text)
+        if isinstance(default, datetime):
+            return datetime.fromisoformat(text.strip())
+        if isinstance(default, date):
+            return date.fromisoformat(text.strip())
+    except ValueError as error:
+        raise ValueError(f"Parameter {name}: cannot read {text!r} as {type(default).__name__}: {error}") from None
+    if default is None:
+        # No declared type to go by: read the text as a YAML scalar.
+        return yaml.safe_load(text)
+    return text
+
+
 def parameter_value(name: str, value: object, default: object) -> object:
-    """Validate a parameter; list parameters accept lists or comma-separated strings."""
+    """Validate a parameter, converting text overrides to the declared default's type.
+
+    List parameters accept lists, comma-separated text, or YAML list text such as `[a, b]`.
+    """
     if isinstance(default, list) and not isinstance(value, list):
+        item_default = default[0] if default else None
         if value is None or value == "":
             value = []
+        elif isinstance(value, str) and value.lstrip().startswith("["):
+            value = yaml.safe_load(value)
         elif isinstance(value, str):
-            value = [yaml.safe_load(item.strip()) for item in value.split(",")]
+            value = [converted(name, item.strip(), item_default) for item in value.split(",")]
         else:
             value = [value]
+    elif isinstance(value, str) and not isinstance(default, (str, list)):
+        value = converted(name, value, default)
     if not isinstance(value, list):
         if not isinstance(value, SCALARS):
             raise ValueError(f"Parameter {name} must be a scalar or a list of scalars")
@@ -203,7 +264,7 @@ def query_rows(connection: duckdb.DuckDBPyConnection, sql: str, parameters: dict
     rows = cursor.fetchmany(100_001)
     if len(rows) > 100_000:
         raise ValueError("Report query exceeds 100,000 rows; aggregate or filter it in SQL")
-    return columns, [dict(zip(columns, map(json_value, row))) for row in rows]
+    return columns, [dict(zip(columns, map(json_value, row), strict=True)) for row in rows]
 
 
 def theme(*, dark: bool) -> dict:
@@ -235,8 +296,8 @@ def deep_merge(base: dict, override: dict) -> dict:
     return merged
 
 
-def vega_lite_spec(settings: dict, rows: list, *, dark: bool) -> dict:
-    """Wrap an authored Vega-Lite spec with the query's rows and the report theme."""
+def vega_lite_spec(settings: dict, rows: list) -> dict:
+    """Wrap an authored Vega-Lite spec with the query's rows; the theme is applied by `themed`."""
     spec = copy.deepcopy(mapping(settings["vega_lite"], "vega_lite"))
     mixed = BUILT_IN_CHART_FIELDS & settings.keys()
     if mixed:
@@ -247,6 +308,10 @@ def vega_lite_spec(settings: dict, rows: list, *, dark: bool) -> dict:
             for key, value in node.items():
                 if key in {"data", "datasets"} and not top:
                     raise ValueError("vega_lite specs cannot declare data; the chart's query supplies it")
+                if key == "url":
+                    raise ValueError("vega_lite specs cannot load URLs; reports must stay self-contained")
+                if key == "mark" and "image" in (value, value.get("type") if isinstance(value, dict) else None):
+                    raise ValueError("vega_lite specs cannot use image marks; they load files when viewed")
                 check(value, False)
         elif isinstance(node, list):
             for item in node:
@@ -256,17 +321,27 @@ def vega_lite_spec(settings: dict, rows: list, *, dark: bool) -> dict:
         raise ValueError("vega_lite specs cannot declare data; the chart's query supplies it")
     check(spec, True)
     spec["data"] = {"values": rows}
-    spec["config"] = deep_merge(theme(dark=dark), spec.get("config", {}))
     if not COMPOSITE_CHART_KEYS & spec.keys():
         spec.setdefault("width", 720)
         spec.setdefault("height", 300)
-    spec.setdefault("$schema", "https://vega.github.io/schema/vega-lite/v5.json")
+    spec.setdefault("$schema", f"https://vega.github.io/schema/vega-lite/v{VEGA_LITE.split('.')[0]}.json")
     return spec
 
 
+def themed(spec: dict, *, dark: bool) -> dict:
+    """Apply the report theme under any config the spec sets itself."""
+    return spec | {"config": deep_merge(theme(dark=dark), spec.get("config", {}))}
+
+
 def chart_spec(settings: dict, columns: list, rows: list, *, dark: bool = False) -> dict:
+    """The complete, themed Vega-Lite spec for a chart, with its rows inline."""
+    return themed(chart_body(settings, columns, rows), dark=dark)
+
+
+def chart_body(settings: dict, columns: list, rows: list) -> dict:
+    """A chart's Vega-Lite spec with its rows inline and no theme."""
     if "vega_lite" in settings:
-        return vega_lite_spec(settings, rows, dark=dark)
+        return vega_lite_spec(settings, rows)
     kind = settings.get("type", "line")
     if kind not in {"line", "bar", "point"}:
         raise ValueError(f"Unsupported chart type: {kind}; use line, bar or point, or vega_lite")
@@ -313,17 +388,23 @@ def chart_spec(settings: dict, columns: list, rows: list, *, dark: bool = False)
         encoding["color"] = alt.value(PALETTE[0])
     spec = chart.encode(**encoding).properties(width=720, height=300,
         title=alt.TitleParams(settings.get("title", y), subtitle=settings.get("subtitle", ""))).to_dict()
-    spec["config"] = theme(dark=dark)
+    # Altair may hoist rows into named datasets; keep one inline copy that render() can swap for a reference.
+    spec.pop("datasets", None)
+    spec["data"] = {"values": rows}
     return spec
 
 
-def table_settings(name: str, tables: dict, queries: dict) -> tuple[str, dict]:
-    """Return the query and column settings for a `{{ table:name }}` reference."""
+def table_settings(name: str, tables: dict, queries: dict) -> tuple[str, dict, int | None]:
+    """Return the query, column settings and row limit for a `{{ table:name }}` reference."""
     if name in tables:
         settings = mapping(tables[name], f"Table {name}")
-        unknown = settings.keys() - {"query", "columns"}
+        unknown = settings.keys() - {"query", "columns", "limit"}
         if unknown:
-            raise ValueError(f"Table {name}: unknown fields {', '.join(sorted(unknown))}; use query and columns")
+            raise ValueError(f"Table {name}: unknown fields {', '.join(sorted(unknown))}; "
+                             "use query, columns and limit")
+        limit = settings.get("limit")
+        if limit is not None and (not isinstance(limit, int) or isinstance(limit, bool) or limit < 1):
+            raise ValueError(f"Table {name}: limit must be a positive whole number of rows")
         query = settings.get("query", name)
         if query not in queries:
             raise ValueError(f"Table {name}: unknown query {query}")
@@ -338,9 +419,9 @@ def table_settings(name: str, tables: dict, queries: dict) -> tuple[str, dict]:
             if unknown:
                 raise ValueError(f"Table {name}: columns.{column} has unknown fields {', '.join(sorted(unknown))}")
             columns[str(column)] = value
-        return query, columns
+        return query, columns, limit
     if name in queries:
-        return name, {}
+        return name, {}, None
     raise ValueError(f"Unknown table reference: {name}")
 
 
@@ -359,8 +440,11 @@ def cell_text(value: object, spec: str | None, label: str) -> str:
     return str(value)
 
 
-def table_html(columns: list, rows: list, settings: dict | None = None, name: str = "table") -> str:
+def table_html(columns: list, rows: list, settings: dict | None = None, name: str = "table",
+               limit: int | None = None) -> str:
     settings = settings or {}
+    total = len(rows)
+    rows = rows[:limit]
     unknown = settings.keys() - set(columns)
     if unknown:
         raise ValueError(f"Table {name}: unknown columns {', '.join(sorted(unknown))}")
@@ -374,16 +458,26 @@ def table_html(columns: list, rows: list, settings: dict | None = None, name: st
 
     head = "".join(f"<th scope='col'{attributes(column)}>"
                    f"{html.escape(str(settings.get(column, {}).get('label', column)))}</th>" for column in columns)
-    body = "".join("<tr>" + "".join(
-        f"<td{attributes(column)}>"
-        f"{html.escape(cell_text(row[column], settings.get(column, {}).get('format'), f'Table {name} column {column}'))}"
-        "</td>" for column in columns) + "</tr>" for row in rows)
-    return f'<div class="wide"><table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table></div>'
+    def cell(row: dict, column: str) -> str:
+        text = cell_text(row[column], settings.get(column, {}).get("format"), f"Table {name} column {column}")
+        return f"<td{attributes(column)}>{html.escape(text)}</td>"
+
+    body = "".join("<tr>" + "".join(cell(row, column) for column in columns) + "</tr>" for row in rows)
+    note = ""
+    if len(rows) < total:
+        note = (f'<p class="table-note">Showing the first {len(rows):,} of {total:,} rows. '
+                "The CSV download under Query and data has every row.</p>")
+    return f'<div class="wide"><table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table></div>{note}'
 
 
-def download(name: str, mime: str, data: bytes, label: str) -> str:
-    encoded = base64.b64encode(data).decode("ascii")
-    return (f'<a href="data:{mime};base64,{encoded}" download="{html.escape(name, quote=True)}">'
+def download(name: str, mime: str, data: bytes, label: str, element_id: str | None = None) -> str:
+    if mime.startswith(("text/", "application/json")):
+        # Percent-encoding keeps CSV, JSON and Markdown close to their raw size; base64 adds a third.
+        href = f"data:{mime};charset=utf-8,{urllib.parse.quote(data, safe=URL_SAFE)}"
+    else:
+        href = f"data:{mime};base64,{base64.b64encode(data).decode('ascii')}"
+    identity = f'id="{element_id}" ' if element_id else ""
+    return (f'<a {identity}href="{href}" download="{html.escape(name, quote=True)}">'
             f'{html.escape(label)}</a>')
 
 
@@ -403,18 +497,51 @@ def references(tokens: list) -> list:
     return found
 
 
-def warn_unused(local: dict, referenced: set, used_parameters: set) -> None:
-    """Warn about charts, tables and parameters written in the report but never used."""
-    for kind in ("chart", "table"):
-        for name in sorted(local[kind + "s"] - {name for k, name in referenced if k == kind}):
-            warnings.warn(f"{kind.capitalize()} {name} is defined in the report but never referenced; "
-                          f"add {{{{ {kind}:{name} }}}} or remove it", UnusedDefinitionWarning, stacklevel=3)
-    for name in sorted(local["parameters"] - used_parameters):
-        warnings.warn(f"Parameter {name} is defined in the report but no query uses ${name}",
-                      UnusedDefinitionWarning, stacklevel=3)
+@dataclass
+class Plan:
+    """A resolved report: composed definitions, effective parameters and parsed Markdown."""
+    path: Path
+    text: str
+    body: str
+    config: dict
+    definitions: list
+    local: dict
+    parameters: dict
+    markdown: MarkdownIt
+    tokens: list
+    found: list
+
+    @property
+    def queries(self) -> dict:
+        return self.config["queries"]
+
+    @property
+    def charts(self) -> dict:
+        return self.config.get("charts", {})
+
+    @property
+    def tables(self) -> dict:
+        return self.config.get("tables", {})
+
+    @property
+    def referenced(self) -> set:
+        return {(kind, name) for _, kind, name in self.found}
+
+    def referenced_charts(self) -> list:
+        return sorted({name for kind, name in self.referenced if kind == "chart"})
 
 
-def build(report: Path, output: Path, overrides: dict) -> Path:
+@dataclass
+class Results:
+    """Query results and input fingerprints from one consistent read of the sources."""
+    sources: dict
+    rows: dict
+    used_parameters: set
+    evidence: list
+
+
+def resolve(report: Path, overrides: dict) -> Plan:
+    """Parse and compose the report, bind parameters and check every reference."""
     report = report.resolve(strict=True)
     text = report.read_text(encoding="utf-8")
     config, body = parse_report(text)
@@ -429,159 +556,263 @@ def build(report: Path, output: Path, overrides: dict) -> Path:
         named(name)
         parameter_value(name, default, None)
         parameters[name] = parameter_value(name, overrides.get(name, default), default)
-    output = output.resolve()
-    if output.suffix.lower() != ".html" or output.is_dir() or output == report:
-        raise ValueError("Output must be an HTML file separate from the report definition")
-    generator = '<meta name="generator" content="markdown-report-v1">'
-    if output.exists():
-        with output.open(encoding="utf-8") as handle:
-            if generator not in handle.read(4096):
-                raise ValueError(f"Refusing to replace a file not generated by this renderer: {output}")
-    md = MarkdownIt("commonmark", {"html": False}).enable("table")
-    tokens = md.parse(body)
-    found = references(tokens)
-    queries = config["queries"]
-    tables = config.get("tables", {})
-    charts = config.get("charts", {})
-    for name in tables:
+    markdown = MarkdownIt("commonmark", {"html": False}).enable("table")
+    tokens = markdown.parse(body)
+    plan = Plan(report, text, body, config, definitions, local, parameters, markdown, tokens, references(tokens))
+    for name, sql in plan.queries.items():
         named(name)
-        table_settings(name, tables, queries)
-    for name, settings in charts.items():
+        if not isinstance(sql, str):
+            raise ValueError(f"Query {name} must be a SQL string")
+    for name in plan.tables:
+        named(name)
+        table_settings(name, plan.tables, plan.queries)
+    for name, settings in plan.charts.items():
         named(name)
         settings = mapping(settings, f"Chart {name}")
         if "query" not in settings:
             raise ValueError(f"Chart {name}: missing required field query")
-        if settings["query"] not in queries:
+        if settings["query"] not in plan.queries:
             raise ValueError(f"Chart {name}: unknown query {settings['query']}")
-    for _, kind, name in found:
-        if kind == "chart" and name not in charts:
+    for _, kind, name in plan.found:
+        if kind == "chart" and name not in plan.charts:
             raise ValueError(f"Unknown chart reference: {name}")
         if kind == "table":
-            table_settings(name, tables, queries)
-    referenced = {(kind, name) for _, kind, name in found}
-    output.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=output.parent, prefix=".report-") as temporary:
-        staged = Path(temporary) / "report.html"
-        results = {}
-        csv_links = {}
-        used_parameters = set()
-        with duckdb.connect() as connection:
-            sources = load_sources(connection, config["sources"], report.parent)
-            for source in sources.values():
-                if Path(source["path"]) == output:
-                    raise ValueError("Output must not replace an input source")
-            connection.execute("BEGIN TRANSACTION")
-            for name, sql in queries.items():
-                named(name)
-                if not isinstance(sql, str):
-                    raise ValueError(f"Query {name} must be a SQL string")
-                try:
-                    used_parameters |= query_parameters(connection, sql)
-                    columns, rows = query_rows(connection, sql, parameters)
-                except (duckdb.Error, ValueError) as error:
-                    raise ValueError(f"Query {name}: {error}") from error
-                results[name] = (columns, rows)
-                buffer = io.StringIO(newline="")
-                writer = csv.DictWriter(buffer, fieldnames=columns)
-                writer.writeheader()
-                writer.writerows(rows)
-                csv_links[name] = download(f"{name}.csv", "text/csv", buffer.getvalue().encode(),
-                                           f"Download {name}.csv")
-            connection.execute("COMMIT")
-        warn_unused(local, referenced, used_parameters)
-        evidence = []
-        for path in config.get("evidence", []):
-            path = (report.parent / path).resolve(strict=True)
-            if path == output:
-                raise ValueError("Output must not replace an evidence file")
-            evidence.append(fingerprint(path, hash_content=True))
-        snapshot = {"sources": sources, "parameters": parameters, "queries": queries,
-                    "evidence": evidence, "definitions": definitions}
-        digest = hashlib.sha256(json.dumps(snapshot, sort_keys=True, default=str).encode()).hexdigest()
-        chart_html = {}
-        specs = {}
-        dark_specs = {}
-        vl_convert.register_font_directory(str(ASSETS / "fonts"))
-        # Only referenced charts are rendered; library charts a report does not use cost nothing.
-        for name in sorted({name for kind, name in referenced if kind == "chart"}):
-            settings = charts[name]
-            query = settings["query"]
-            columns, rows = results[query]
-            variants = {}
-            for theme_name, dark in [("light", False), ("dark", True)]:
-                try:
-                    spec = chart_spec(settings, columns, rows, dark=dark)
-                    png_bytes = vl_convert.vegalite_to_png(spec, scale=2)
-                    svg = vl_convert.vegalite_to_svg(spec)
-                except ValueError as error:
-                    # Drop vl-convert's JavaScript stack frames; keep the Vega-Lite message.
-                    message = " ".join(line.strip() for line in str(error).splitlines()
-                                       if line.strip() and not line.strip().startswith("at "))
-                    raise ValueError(f"Chart {name}: {message}") from error
-                (dark_specs if dark else specs)[name] = spec
-                png = download(f"{name}.png", "image/png", png_bytes, "PNG")
-                svg_link = download(f"{name}.svg", "image/svg+xml", svg.encode(), "SVG")
-                variants[theme_name] = (f'<div class="theme-{theme_name}">{svg}</div>',
-                                        f'<span class="theme-{theme_name}">{png} · {svg_link}</span>')
-            empty = '<p class="notice">No observations match this query.</p>' if not rows else ""
-            chart_html[name] = (f'<figure><div class="viz" data-chart="{name}">'
-                                f'{variants["light"][0]}{variants["dark"][0]}</div>{empty}'
-                                f'<figcaption>{variants["light"][1]}{variants["dark"][1]}</figcaption></figure>' +
-                                workings(queries[query], csv_links[query]))
-        for index, kind, name in found:
-            if kind == "chart":
-                replacement = chart_html[name]
+            table_settings(name, plan.tables, plan.queries)
+    return plan
+
+
+def execute(plan: Plan) -> Results:
+    """Load the sources, run every query in one read-only transaction, and fingerprint evidence."""
+    rows = {}
+    used_parameters = set()
+    with duckdb.connect() as connection:
+        sources = load_sources(connection, plan.config["sources"], plan.path.parent)
+        connection.execute("BEGIN TRANSACTION")
+        for name, sql in plan.queries.items():
+            try:
+                used_parameters |= query_parameters(connection, sql)
+                rows[name] = query_rows(connection, sql, plan.parameters)
+            except (duckdb.Error, ValueError) as error:
+                raise ValueError(f"Query {name}: {error}") from error
+        connection.execute("COMMIT")
+    evidence = [fingerprint((plan.path.parent / path).resolve(strict=True), hash_content=True)
+                for path in plan.config.get("evidence", [])]
+    return Results(sources, rows, used_parameters, evidence)
+
+
+def warn_unused(plan: Plan, results: Results) -> None:
+    """Warn about charts, tables and parameters written in the report but never used."""
+    for kind in ("chart", "table"):
+        for name in sorted(plan.local[kind + "s"] - {name for k, name in plan.referenced if k == kind}):
+            warnings.warn(f"{kind.capitalize()} {name} is defined in the report but never referenced; "
+                          f"add {{{{ {kind}:{name} }}}} or remove it", UnusedDefinitionWarning, stacklevel=3)
+    for name in sorted(plan.local["parameters"] - results.used_parameters):
+        warnings.warn(f"Parameter {name} is defined in the report but no query uses ${name}",
+                      UnusedDefinitionWarning, stacklevel=3)
+
+
+def snapshot(plan: Plan, results: Results) -> tuple[dict, str]:
+    record = {"sources": results.sources, "parameters": plan.parameters, "queries": plan.queries,
+              "evidence": results.evidence, "definitions": plan.definitions}
+    return record, hashlib.sha256(json.dumps(record, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def csv_bytes(columns: list, rows: list) -> bytes:
+    buffer = io.StringIO(newline="")
+    writer = csv.DictWriter(buffer, fieldnames=columns)
+    writer.writeheader()
+    writer.writerows(rows)
+    return buffer.getvalue().encode()
+
+
+def chart_error(name: str, error: ValueError) -> ValueError:
+    # Drop vl-convert's JavaScript stack frames; keep the Vega-Lite message.
+    message = " ".join(line.strip() for line in str(error).splitlines()
+                       if line.strip() and not line.strip().startswith("at "))
+    return ValueError(f"Chart {name}: {message}")
+
+
+def built_at() -> str:
+    """Build time, or SOURCE_DATE_EPOCH when set so identical inputs give identical bytes."""
+    epoch = os.environ.get("SOURCE_DATE_EPOCH")
+    if epoch:
+        try:
+            return datetime.fromtimestamp(int(epoch), UTC).isoformat()
+        except ValueError:
+            raise ValueError(f"SOURCE_DATE_EPOCH must be whole seconds since 1970, not {epoch!r}") from None
+    return datetime.now(UTC).isoformat()
+
+
+def renderer_digest() -> dict:
+    """Hash every file that shapes the output: the renderer module and its assets."""
+    package = Path(__file__).parent
+    paths = [Path(__file__), *(path for path in sorted(ASSETS.rglob("*")) if path.is_file())]
+    files = {path.relative_to(package).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest() for path in paths}
+    combined = "".join(f"{name}\0{digest}\n" for name, digest in sorted(files.items()))
+    return {"sha256": hashlib.sha256(combined.encode()).hexdigest(), "files": files}
+
+
+def render(plan: Plan, results: Results) -> str:
+    """Assemble the standalone HTML page."""
+    renderer = renderer_digest()
+    record, digest = snapshot(plan, results)
+    # Each CSV is embedded once, in the footer; "Query and data" links trigger that download.
+    csv_files = {name: download(f"{name}.csv", "text/csv", csv_bytes(*result), f"{name}.csv", f"data-{name}")
+                 for name, result in results.rows.items()}
+    csv_links = {name: f'<a href="#data-{name}" data-download="{name}">Download {name}.csv</a>'
+                 for name in results.rows}
+    chart_html = {}
+    specs = {}
+    datasets = {}
+    if VEGA_LITE not in vl_convert.get_vegalite_versions():
+        raise ValueError(f"Altair emits Vega-Lite {VEGA_LITE}, which this vl-convert-python cannot compile; "
+                         "upgrade vl-convert-python or pin an older altair")
+    vl_convert.register_font_directory(str(ASSETS / "fonts"))
+    # Only referenced charts are rendered; library charts a report does not use cost nothing.
+    for name in plan.referenced_charts():
+        settings = plan.charts[name]
+        query = settings["query"]
+        columns, rows = results.rows[query]
+        try:
+            body = chart_body(settings, columns, rows)
+            # One light static image is the print and no-JavaScript fallback; the browser draws the rest.
+            light = themed(body, dark=False)
+            if len(rows) <= STATIC_SVG_ROWS:
+                fallback = vl_convert.vegalite_to_svg(light, vl_version=VEGA_LITE)
             else:
-                query, columns = table_settings(name, tables, queries)
-                replacement = (table_html(*results[query], columns, name) +
-                               workings(queries[query], csv_links[query]))
-            token = tokens[index]
-            tokens[index - 1].hidden = tokens[index + 1].hidden = True
-            token.type, token.tag, token.content, token.children = "html_block", "", replacement, None
-        rendered = md.renderer.render(tokens, md.options, {})
-        provenance = snapshot | {
-            "generator": "markdown-report-v1", "snapshot": digest,
-            "built_at": datetime.now(timezone.utc).isoformat(),
-            "report_sha256": hashlib.sha256(text.encode()).hexdigest(),
-            "renderer_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
-            "versions": {name: importlib.metadata.version(name) for name in
-                         ["duckdb", "altair", "vl-convert-python", "PyYAML", "markdown-it-py"]},
-        }
-        provenance_link = download("provenance.json", "application/json",
-                                   json.dumps(provenance, indent=2, default=str).encode(), "Sources and parameters")
-        definition_link = download("report.md", "text/markdown", text.encode(), "Report definition")
-        resolved = {key: value for key, value in config.items() if key != "include"} | {"parameters": parameters}
-        resolved_text = "```report\n" + yaml.safe_dump(resolved, sort_keys=False) + "```\n\n" + body
-        resolved_link = download("resolved-report.md", "text/markdown", resolved_text.encode(), "Resolved definition")
-        css = (ASSETS / "report.css").read_text(encoding="utf-8")
-        for font in (ASSETS / "fonts").glob("*.woff2"):
-            encoded = base64.b64encode(font.read_bytes()).decode("ascii")
-            css = css.replace(f'url("fonts/{font.name}")', f'url("data:font/woff2;base64,{encoded}")')
-        licenses = " · ".join(download(path.name, "text/plain", path.read_bytes(), path.stem)
-                              for path in sorted((ASSETS / "fonts").glob("*-OFL.txt")))
-        data_links = " · ".join(csv_links.values())
-        script = (ASSETS / "report.js").read_text(encoding="utf-8")
-        spec_json = json.dumps(specs).replace("<", "\\u003c")
-        dark_spec_json = json.dumps(dark_specs).replace("<", "\\u003c")
-        title = html.escape(str(config.get("title", report.stem)))
-        vega_script = ""
-        if specs:
-            bundle = vl_convert.javascript_bundle(vl_version="5.20")
+                png = vl_convert.vegalite_to_png(light, vl_version=VEGA_LITE, scale=2)
+                fallback = (f'<img src="data:image/png;base64,{base64.b64encode(png).decode("ascii")}" '
+                            f'alt="{html.escape(str(body.get("title", name)), quote=True)}">')
+        except ValueError as error:
+            raise chart_error(name, error) from error
+        # Rows are stored once per query; charts reference them by name.
+        specs[name] = body | {"data": {"name": query}}
+        # Column-wise rows avoid repeating every field name in every row; report.js rebuilds them.
+        datasets[query] = {"columns": columns, "values": [[row[column] for column in columns] for row in rows]}
+        empty = '<p class="notice">No observations match this query.</p>' if not rows else ""
+        exports = ('<span class="exports" hidden>Download <button type="button" data-export="png">PNG</button> · '
+                   '<button type="button" data-export="svg">SVG</button></span>')
+        chart_html[name] = (f'<figure><div class="viz" data-chart="{name}">{fallback}</div>{empty}'
+                            f'<figcaption>{exports}</figcaption></figure>' +
+                            workings(plan.queries[query], csv_links[query]))
+    tokens = copy.copy(plan.tokens)
+    for index, kind, name in plan.found:
+        if kind == "chart":
+            replacement = chart_html[name]
+        else:
+            query, columns, limit = table_settings(name, plan.tables, plan.queries)
+            replacement = (table_html(*results.rows[query], columns, name, limit) +
+                           workings(plan.queries[query], csv_links[query]))
+        token = copy.copy(tokens[index])
+        tokens[index] = token
+        for neighbour in (index - 1, index + 1):
+            tokens[neighbour] = copy.copy(tokens[neighbour])
+            tokens[neighbour].hidden = True
+        token.type, token.tag, token.content, token.children = "html_block", "", replacement, None
+    rendered = plan.markdown.renderer.render(tokens, plan.markdown.options, {})
+    provenance = record | {
+        "generator": "querymd-v1", "snapshot": digest,
+        "built_at": built_at(),
+        "report_sha256": hashlib.sha256(plan.text.encode()).hexdigest(),
+        "renderer_sha256": renderer["sha256"],
+        "renderer_files": renderer["files"],
+        "versions": {name: importlib.metadata.version(name) for name in
+                     ["duckdb", "altair", "vl-convert-python", "PyYAML", "markdown-it-py"]},
+    }
+    provenance_link = download("provenance.json", "application/json",
+                               json.dumps(provenance, indent=2, default=str).encode(), "Sources and parameters")
+    definition_link = download("report.md", "text/markdown", plan.text.encode(), "Report definition")
+    resolved = ({key: value for key, value in plan.config.items() if key != "include"} |
+                {"parameters": plan.parameters})
+    resolved_text = "```report\n" + yaml.safe_dump(resolved, sort_keys=False) + "```\n\n" + plan.body
+    resolved_link = download("resolved-report.md", "text/markdown", resolved_text.encode(), "Resolved definition")
+    css = (ASSETS / "report.css").read_text(encoding="utf-8")
+    for font in (ASSETS / "fonts").glob("*.woff2"):
+        encoded = base64.b64encode(font.read_bytes()).decode("ascii")
+        css = css.replace(f'url("fonts/{font.name}")', f'url("data:font/woff2;base64,{encoded}")')
+    licenses = " · ".join(download(path.name, "text/plain", path.read_bytes(), path.stem)
+                          for path in sorted((ASSETS / "fonts").glob("*-OFL.txt")))
+    data_links = " · ".join(csv_files.values())
+    script = (ASSETS / "report.js").read_text(encoding="utf-8")
+
+    def embedded(value: object) -> str:
+        return json.dumps(value, separators=(",", ":")).replace("<", "\\u003c")
+
+    title = html.escape(str(plan.config.get("title", plan.path.stem)))
+    vega_script = ""
+    if specs:
+        bundle = vl_convert.javascript_bundle(vl_version=VEGA_LITE)
+        if re.search(r"</script|<!--", bundle, re.I):
+            # Cannot appear inline without ending the element early; base64 is the safe fallback.
             encoded = base64.b64encode(bundle.encode()).decode("ascii")
             vega_script = f'<script src="data:text/javascript;base64,{encoded}"></script>'
-        page = (f'<!doctype html><html lang="en"><head><meta charset="utf-8">'
-                f'<meta name="viewport" content="width=device-width,initial-scale=1">'
-                f'{generator}<title>{title}</title><style>{css}</style></head><body><main>'
-                f'{rendered}<footer>Snapshot <code>{digest[:12]}</code> · '
-                f'{provenance_link} · {definition_link} · {resolved_link}'
-                f'<details><summary>Data and font licenses</summary>{data_links}<p>{licenses}</p></details>'
-                '</footer></main>'
-                f'<script type="application/json" id="chart-specs">{spec_json}</script>'
-                f'<script type="application/json" id="chart-dark-specs">{dark_spec_json}</script>'
-                f'{vega_script}<script>{script}</script></body></html>')
+        else:
+            vega_script = f"<script>{bundle}</script>"
+    return (f'<!doctype html><html lang="en"><head><meta charset="utf-8">'
+            f'<meta name="viewport" content="width=device-width,initial-scale=1">'
+            f'{GENERATOR}<title>{title}</title><style>{css}</style></head><body><main>'
+            f'{rendered}<footer>Snapshot <code>{digest[:12]}</code> · '
+            f'{provenance_link} · {definition_link} · {resolved_link}'
+            f'<details><summary>Data and font licenses</summary>{data_links}<p>{licenses}</p></details>'
+            '</footer></main>'
+            f'<script type="application/json" id="chart-specs">{embedded(specs)}</script>'
+            f'<script type="application/json" id="chart-data">{embedded(datasets)}</script>'
+            '<script type="application/json" id="chart-themes">'
+            f'{embedded({"light": theme(dark=False), "dark": theme(dark=True)})}</script>'
+            f'{vega_script}<script>{script}</script></body></html>')
+
+
+def checked_output(output: Path, report: Path) -> Path:
+    """Refuse to overwrite the report or any file this renderer did not generate."""
+    output = output.resolve()
+    if output.suffix.lower() != ".html" or output.is_dir() or output == report:
+        raise ValueError("Output must be an HTML file separate from the report definition")
+    if output.exists():
+        with output.open(encoding="utf-8") as handle:
+            head = handle.read(4096)
+            if not any(marker in head for marker in GENERATOR_MARKERS):
+                raise ValueError(f"Refusing to replace a file not generated by this renderer: {output}")
+    return output
+
+
+def build(report: Path, output: Path, overrides: dict) -> Path:
+    output = checked_output(output, report.resolve(strict=True))
+    plan = resolve(report, overrides)
+    results = execute(plan)
+    for record in [*results.sources.values(), *results.evidence]:
+        if Path(record["path"]) == output:
+            raise ValueError("Output must not replace an input source or evidence file")
+    warn_unused(plan, results)
+    page = render(plan, results)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    # Stage beside the output so the final rename is atomic; a failed build keeps the previous report.
+    with tempfile.TemporaryDirectory(dir=output.parent, prefix=".report-") as temporary:
+        staged = Path(temporary) / "report.html"
         staged.write_text(page, encoding="utf-8")
         staged.replace(output)
     return output
+
+
+def check(report: Path, overrides: dict) -> dict:
+    """Validate everything a build would, without writing anything.
+
+    Unlike a build, every chart and table is checked, referenced or not, so library files can be
+    tested through any report that includes them.
+    """
+    plan = resolve(report, overrides)
+    results = execute(plan)
+    warn_unused(plan, results)
+    for name, settings in plan.charts.items():
+        columns, rows = results.rows[settings["query"]]
+        try:
+            vl_convert.vegalite_to_vega(chart_spec(settings, columns, rows), vl_version=VEGA_LITE)
+        except ValueError as error:
+            raise chart_error(name, error) from error
+    for name in sorted(set(plan.tables) | {name for kind, name in plan.referenced if kind == "table"}):
+        query, columns, limit = table_settings(name, plan.tables, plan.queries)
+        table_html(*results.rows[query], columns, name, limit)
+    return {"queries": len(plan.queries), "rows": sum(len(rows) for _, rows in results.rows.values()),
+            "charts": len(plan.charts), "tables": len(plan.tables), "references": len(plan.found)}
 
 
 def watched_files(report: Path, previous: set) -> set:
@@ -610,42 +841,89 @@ def state(paths: set) -> dict:
     return snapshot
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+def overrides_from(assignments: list) -> dict:
+    overrides = {}
+    for assignment in assignments:
+        if "=" not in assignment:
+            raise ValueError("--param requires NAME=VALUE")
+        name, value = assignment.split("=", 1)
+        # Converted later to the declared parameter's type, so `series=no` stays the string "no".
+        overrides[name] = value
+    return overrides
+
+
+def run_with_warnings(action, *, strict: bool, failure: str) -> bool:
+    """Run a build or check, printing warnings; --strict turns unused definitions into errors."""
+    errors = (OSError, ValueError, KeyError, TypeError, yaml.YAMLError, duckdb.Error, UnusedDefinitionWarning)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("error" if strict else "always", UnusedDefinitionWarning)
+        try:
+            action()
+            ok = True
+        except errors as error:
+            print(f"{failure}: {error}", file=sys.stderr, flush=True)
+            ok = False
+    for warning in caught:
+        if issubclass(warning.category, UnusedDefinitionWarning):
+            print(f"Warning: {warning.message}", file=sys.stderr, flush=True)
+    return ok
+
+
+def common_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("report", type=Path)
-    parser.add_argument("--output", type=Path, help="HTML output file; defaults to the report's name with an .html extension")
     parser.add_argument("--param", action="append", default=[], metavar="NAME=VALUE",
                         help="override a declared parameter; list parameters take comma-separated values")
-    parser.add_argument("--watch", action="store_true",
-                        help="rebuild whenever the report, its library files, sources or evidence change")
     parser.add_argument("--strict", action="store_true",
                         help="treat unused charts, tables and parameters in the report as errors")
-    args = parser.parse_args()
-    errors = (OSError, ValueError, KeyError, TypeError, yaml.YAMLError, duckdb.Error, UnusedDefinitionWarning)
+
+
+def check_main(arguments: list) -> None:
+    parser = argparse.ArgumentParser(
+        prog="querymd check",
+        description="Validate a report, its library files, queries, charts and tables without writing output.")
+    common_arguments(parser)
+    args = parser.parse_args(arguments)
     try:
-        overrides = {}
-        for assignment in args.param:
-            if "=" not in assignment:
-                raise ValueError("--param requires NAME=VALUE")
-            name, value = assignment.split("=", 1)
-            overrides[name] = yaml.safe_load(value)
-    except (ValueError, yaml.YAMLError) as error:
+        overrides = overrides_from(args.param)
+    except ValueError as error:
+        parser.exit(1, f"Check failed: {error}\n")
+    summary = {}
+
+    def action() -> None:
+        summary.update(check(args.report, overrides))
+
+    if not run_with_warnings(action, strict=args.strict, failure="Check failed"):
+        sys.exit(1)
+    print(f"OK: {summary['queries']} queries ({summary['rows']:,} rows), {summary['charts']} charts, "
+          f"{summary['tables']} tables, {summary['references']} references")
+
+
+def main() -> None:
+    arguments = sys.argv[1:]
+    if arguments[:1] == ["check"]:
+        check_main(arguments[1:])
+        return
+    if arguments[:1] == ["schema"]:
+        print(SCHEMA.read_text(encoding="utf-8"), end="")
+        return
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        epilog="Also: `querymd check REPORT` validates without writing; `querymd schema` prints the JSON Schema.")
+    common_arguments(parser)
+    parser.add_argument("-o", "--output", type=Path,
+                        help="HTML output file; defaults to the report's name with an .html extension")
+    parser.add_argument("--watch", action="store_true",
+                        help="rebuild whenever the report, its library files, sources or evidence change")
+    args = parser.parse_args(arguments)
+    try:
+        overrides = overrides_from(args.param)
+    except ValueError as error:
         parser.exit(1, f"Report failed: {error}\n")
     output = args.output or args.report.with_suffix(".html")
 
     def run() -> bool:
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("error" if args.strict else "always", UnusedDefinitionWarning)
-            try:
-                print(build(args.report, output, overrides), flush=True)
-                ok = True
-            except errors as error:
-                print(f"Report failed: {error}", file=sys.stderr, flush=True)
-                ok = False
-        for warning in caught:
-            if issubclass(warning.category, UnusedDefinitionWarning):
-                print(f"Warning: {warning.message}", file=sys.stderr, flush=True)
-        return ok
+        return run_with_warnings(lambda: print(build(args.report, output, overrides), flush=True),
+                                 strict=args.strict, failure="Report failed")
 
     if not args.watch:
         if not run():
@@ -670,7 +948,6 @@ def main() -> None:
                     break
     except KeyboardInterrupt:
         print("Stopped watching", file=sys.stderr)
-
 
 if __name__ == "__main__":
     main()

@@ -2,34 +2,51 @@
 
 import base64
 import csv
+from datetime import date, datetime
+import html
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
+import queue
 import re
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
+import urllib.parse
 import warnings
 
-if any(importlib.util.find_spec(name) is None for name in ["querymd", "duckdb", "altair", "vl_convert", "yaml", "markdown_it"]):
-    raise unittest.SkipTest("Report dependencies are optional; run uv sync and uv run python -m unittest discover -s tests -v")
+
+DEPENDENCIES = ["querymd", "duckdb", "altair", "vl_convert", "yaml", "markdown_it", "jsonschema"]
+if any(importlib.util.find_spec(name) is None for name in DEPENDENCIES):
+    raise unittest.SkipTest("Report dependencies are optional; "
+                            "run uv sync and uv run python -m unittest discover -s tests -v")
 
 import duckdb
 import yaml
-
 
 import querymd.render as reporter
 
 
 def attachment(page: Path, name: str) -> bytes:
-    match = re.search(r'href="data:[^"]*;base64,([^\"]*)" download="' + re.escape(name) + '"',
+    match = re.search(r'href="data:[^",]*?(;base64)?,([^"]*)" download="' + re.escape(name) + '"',
                       page.read_text(encoding="utf-8"))
     if not match:
         raise AssertionError(f"Missing embedded download: {name}")
-    return base64.b64decode(match[1])
+    if match[1]:
+        return base64.b64decode(match[2])
+    return urllib.parse.unquote_to_bytes(html.unescape(match[2]))
+
+
+def embedded(page: Path, element_id: str) -> object:
+    match = re.search(f'id="{element_id}">(.*?)</script>', page.read_text(encoding="utf-8"))
+    if not match:
+        raise AssertionError(f"Missing embedded JSON: {element_id}")
+    return json.loads(match[1])
 
 
 class ReportTest(unittest.TestCase):
@@ -68,7 +85,7 @@ class ReportTest(unittest.TestCase):
         def luminance(colour):
             channels = [int(colour[index:index + 2], 16) / 255 for index in (1, 3, 5)]
             linear = [c / 12.92 if c <= .04045 else ((c + .055) / 1.055) ** 2.4 for c in channels]
-            return sum(c * weight for c, weight in zip(linear, [.2126, .7152, .0722]))
+            return sum(c * weight for c, weight in zip(linear, [.2126, .7152, .0722], strict=True))
 
         background = luminance(dark["config"]["background"])
         for colour in [dark["config"]["axis"]["labelColor"], dark["config"]["title"]["color"]]:
@@ -83,9 +100,15 @@ class ReportTest(unittest.TestCase):
         self.assertIn("Query and data", content)
         self.assertNotIn("has not been reviewed", content)
         self.assertNotIn("{{ chart:", content)
-        self.assertIn('src="data:text/javascript;base64,', content)
+        self.assertNotIn('src="data:text/javascript;base64,', content)
+        self.assertIn("vegaEmbed", content)
         self.assertIn('url("data:font/woff2;base64,', content)
-        self.assertTrue(attachment(page, "errors.png").startswith(b"\x89PNG"))
+        self.assertIn('data-export="png"', content)
+        self.assertEqual(embedded(page, "chart-specs")["errors"]["data"], {"name": "channels"})
+        self.assertEqual(len(embedded(page, "chart-data")["channels"]["values"]), 2)
+        self.assertEqual(content.count('download="channels.csv"'), 1)
+        self.assertEqual(content.count('data-download="channels"'), 2)
+        self.assertEqual(content.split("</main>")[0].count("<svg"), 1)
         self.assertEqual({path.name for path in self.root.iterdir()}, {"report.md", "events.csv", "report.html"})
         rows = list(csv.DictReader(io.StringIO(attachment(page, "channels.csv").decode())))
         self.assertEqual(rows[0]["error_pct"], "20.0")
@@ -96,6 +119,29 @@ class ReportTest(unittest.TestCase):
         reporter.build(self.report, self.output, {"group_id": "A' OR 1=1 --"})
         self.assertEqual(list(csv.DictReader(io.StringIO(attachment(page, "channels.csv").decode()))), [])
         self.assertIn("No observations", page.read_text(encoding="utf-8"))
+
+    def test_source_date_epoch_gives_identical_bytes_and_renderer_hash_covers_assets(self):
+        self.write_report()
+        environment = {**os.environ, "SOURCE_DATE_EPOCH": "1767225600"}
+        command = [sys.executable, "-m", "querymd", str(self.report)]
+        subprocess.run(command, env=environment, check=True, capture_output=True)
+        first = self.output.read_bytes()
+        subprocess.run(command, env=environment, check=True, capture_output=True)
+        self.assertEqual(first, self.output.read_bytes())
+        provenance = json.loads(attachment(self.output, "provenance.json"))
+        self.assertEqual(provenance["built_at"], "2026-01-01T00:00:00+00:00")
+        self.assertEqual(provenance["generator"], "querymd-v1")
+        self.assertIn("assets/report.js", provenance["renderer_files"])
+        self.assertIn("assets/report.css", provenance["renderer_files"])
+        self.assertEqual(provenance["renderer_sha256"], reporter.renderer_digest()["sha256"])
+        bad = subprocess.run(command, env={**environment, "SOURCE_DATE_EPOCH": "soon"}, capture_output=True, text=True)
+        self.assertIn("SOURCE_DATE_EPOCH", bad.stderr)
+
+    def test_reports_from_before_the_generator_rename_can_be_replaced(self):
+        self.write_report()
+        self.output.write_text('<!doctype html><meta name="generator" content="markdown-report-v1">', encoding="utf-8")
+        reporter.build(self.report, self.output, {})
+        self.assertIn('content="querymd-v1"', self.output.read_text(encoding="utf-8"))
 
     def test_failure_preserves_previous_report_and_authored_text(self):
         self.write_report()
@@ -233,19 +279,28 @@ class ReportTest(unittest.TestCase):
         self.config["charts"]["layered"] = {"query": "channels", "vega_lite": layered}
         self.write_report("{{ chart:errors }}\n\n{{ chart:layered }}\n")
         page = reporter.build(self.report, self.output, {})
-        self.assertTrue(attachment(page, "layered.png").startswith(b"\x89PNG"))
-        specs = json.loads(re.search(r'id="chart-specs">(.*?)</script>', page.read_text(encoding="utf-8"))[1])
-        dark = json.loads(re.search(r'id="chart-dark-specs">(.*?)</script>', page.read_text(encoding="utf-8"))[1])
-        spec = specs["layered"]
-        self.assertEqual([row["channel"] for row in spec["data"]["values"]], [1, 2])
-        self.assertEqual(spec["config"]["axis"]["labelFontSize"], 13)
-        self.assertEqual(spec["config"]["axis"]["gridColor"], "#e8e8e8")
-        self.assertEqual(dark["layered"]["config"]["background"], "#1B1B1B")
+        spec = embedded(page, "chart-specs")["layered"]
+        datasets = embedded(page, "chart-data")
+        self.assertEqual(spec["data"], {"name": "channels"})
+        self.assertEqual(list(datasets), ["channels"])
+        self.assertEqual(datasets["channels"]["columns"][0], "channel")
+        self.assertEqual([row[0] for row in datasets["channels"]["values"]], [1, 2])
+        self.assertEqual(spec["config"], {"axis": {"labelFontSize": 13}})
         self.assertEqual(spec["layer"], layered["layer"])
+        columns, values = datasets["channels"]["columns"], datasets["channels"]["values"]
+        rows = [dict(zip(columns, row, strict=True)) for row in values]
+        light = reporter.chart_spec(self.config["charts"]["layered"], columns, rows)
+        self.assertEqual(light["config"]["axis"]["labelFontSize"], 13)
+        self.assertEqual(light["config"]["axis"]["gridColor"], "#e8e8e8")
+        self.assertEqual(embedded(page, "chart-themes")["dark"]["background"], "#1B1B1B")
 
         for bad, message in [({"data": {"url": "x.csv"}, "mark": "bar"}, "cannot declare data"),
                              ({"layer": [{"data": {"url": "https://example.com/x.csv"}, "mark": "bar"}]},
-                              "cannot declare data")]:
+                              "cannot declare data"),
+                             ({"mark": "image", "encoding": {"url": {"field": "channel"}}}, "cannot use image marks"),
+                             ({"layer": [{"mark": {"type": "image"}}]}, "cannot use image marks"),
+                             ({"mark": "point", "encoding": {"url": {"value": "https://example.com/a.png"}}},
+                              "cannot load URLs")]:
             with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, message):
                 reporter.chart_spec({"query": "channels", "vega_lite": bad}, [], [])
         with self.assertRaisesRegex(ValueError, "remove x"):
@@ -253,8 +308,32 @@ class ReportTest(unittest.TestCase):
         self.config["charts"]["layered"]["vega_lite"] = {"mark": "nonsense"}
         del self.config["charts"]["errors"]
         self.write_report("{{ chart:layered }}\n")
-        with self.assertRaisesRegex(ValueError, "Chart layered: Vega-Lite to PNG conversion failed: TypeError"):
+        with self.assertRaisesRegex(ValueError, "Chart layered: Vega-Lite to SVG conversion failed"):
             reporter.build(self.report, self.output, {})
+
+    def test_static_and_interactive_charts_share_one_vega_lite_version(self):
+        self.write_report()
+        content = reporter.build(self.report, self.output, {}).read_text(encoding="utf-8")
+        bundle = content
+        self.assertRegex(bundle, r'"' + re.escape(reporter.VEGA_LITE) + r'\.\d+"')
+
+    def test_large_charts_fall_back_to_png_and_text_downloads_are_percent_encoded(self):
+        (self.root / "events.csv").write_text(
+            "group_id,channel,responses,errors\n" + "".join(f"A,{i},{i % 7},1\n" for i in range(1, 5002)),
+            encoding="utf-8")
+        self.config["queries"]["channels"] = ("SELECT channel, responses, errors, "
+                                              "'a \"quoted\" & <tagged> 100%' AS note "
+                                              "FROM events WHERE group_id = $group_id ORDER BY channel")
+        self.config["charts"]["errors"] = {"query": "channels", "type": "point", "x": "channel:Q", "y": "responses:Q"}
+        self.write_report("{{ chart:errors }}\n")
+        page = reporter.build(self.report, self.output, {})
+        content = page.read_text(encoding="utf-8")
+        self.assertIn('<img src="data:image/png;base64,', content)
+        self.assertNotIn("<svg", content.split("</main>")[0])
+        self.assertIn('href="data:text/csv;charset=utf-8,channel,responses', content)
+        rows = list(csv.DictReader(io.StringIO(attachment(page, "channels.csv").decode())))
+        self.assertEqual(len(rows), 5001)
+        self.assertEqual(rows[0]["note"], 'a "quoted" & <tagged> 100%')
 
     def test_list_parameters_bind_as_lists(self):
         self.config["parameters"] = {"groups": ["A"]}
@@ -279,6 +358,30 @@ class ReportTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "list of scalars"):
             reporter.build(self.report, self.output, {"groups": [["A"]]})
         self.assertEqual(reporter.parameter_value("ids", "1, 2", [0]), [1, 2])
+
+    def test_text_overrides_take_the_declared_parameter_type(self):
+        value = reporter.parameter_value
+        self.assertEqual(value("series", "no", "alpha"), "no")
+        self.assertEqual(value("series", "0012", "x"), "0012")
+        self.assertIs(value("flag", "yes", False), True)
+        self.assertIs(value("flag", "OFF", True), False)
+        self.assertEqual(value("count", "5", 1), 5)
+        self.assertEqual(value("ratio", "0.5", 1.0), 0.5)
+        self.assertEqual(value("day", "2026-02-03", date(2026, 1, 1)), date(2026, 2, 3))
+        self.assertEqual(value("at", "2026-02-03T04:05:00", datetime(2026, 1, 1)), datetime(2026, 2, 3, 4, 5))
+        self.assertEqual(value("countries", "NO,GB", ["FR"]), ["NO", "GB"])
+        self.assertEqual(value("days", "2026-01-01", [date(2026, 1, 2)]), [date(2026, 1, 1)])
+        self.assertEqual(value("tags", "[a, b]", ["x"]), ["a", "b"])
+        self.assertEqual(value("unknown", "3", None), 3)
+        for args in [("count", "five", 1), ("flag", "maybe", True), ("day", "tomorrow", date(2026, 1, 1)),
+                     ("ids", "1,x", [0])]:
+            with self.subTest(args=args), self.assertRaisesRegex(ValueError, "cannot read"):
+                value(*args)
+        self.write_report()
+        cli = subprocess.run([sys.executable, "-m", "querymd", str(self.report), "--param", "group_id=no"],
+                             capture_output=True, text=True, check=False)
+        self.assertEqual(cli.returncode, 0, cli.stderr)
+        self.assertEqual(json.loads(attachment(self.output, "provenance.json"))["parameters"]["group_id"], "no")
 
     def test_table_definitions_format_label_and_align_columns(self):
         self.config["tables"] = {
@@ -306,6 +409,17 @@ class ReportTest(unittest.TestCase):
         self.write_report("{{ table:channel_table }}\n")
         with self.assertRaisesRegex(ValueError, "cannot apply"):
             reporter.build(self.report, self.output, {})
+        self.config["tables"] = {"channels": {"limit": 1}}
+        self.write_report("{{ table:channels }}\n")
+        content = reporter.build(self.report, self.output, {}).read_text(encoding="utf-8")
+        self.assertEqual(content.split("</table>")[0].count("<tr>"), 2)
+        self.assertIn("Showing the first 1 of 2 rows", content)
+        self.assertEqual(len(list(csv.DictReader(io.StringIO(attachment(self.output, "channels.csv").decode())))), 2)
+        for bad in [0, -3, 1.5, True, "10"]:
+            self.config["tables"] = {"channels": {"limit": bad}}
+            self.write_report("{{ table:channels }}\n")
+            with self.subTest(limit=bad), self.assertRaisesRegex(ValueError, r"tables.channels.limit: "):
+                reporter.build(self.report, self.output, {})
         self.config["tables"] = {"ratios": {"query": "channels"}}
         self.write_report("{{ table:ratios }}\n")
         with self.assertRaisesRegex(ValueError, "shares its name"):
@@ -328,9 +442,9 @@ class ReportTest(unittest.TestCase):
         self.assertIn("Chart forgotten", messages[0])
         self.assertIn("Parameter unused", messages[1])
         content = page.read_text(encoding="utf-8")
-        self.assertIn('download="errors.png"', content)
-        self.assertNotIn('download="forgotten.png"', content)
-        self.assertNotIn('download="library_only.png"', content)
+        self.assertIn('data-chart="errors"', content)
+        self.assertNotIn('data-chart="forgotten"', content)
+        self.assertNotIn('data-chart="library_only"', content)
 
         previous = page.read_bytes()
         with warnings.catch_warnings():
@@ -363,20 +477,89 @@ class ReportTest(unittest.TestCase):
         self.addCleanup(process.stderr.close)
         self.addCleanup(process.stdout.close)
         self.addCleanup(process.kill)
-        self.assertEqual(process.stdout.readline().strip(), str(self.output))
+        lines = queue.Queue()
+        for stream in (process.stdout, process.stderr):
+            threading.Thread(target=lambda stream=stream: [lines.put(line) for line in stream], daemon=True).start()
+
+        seen = []
+
+        def wait_for(text: str, occurrence: int) -> None:
+            # stdout and stderr arrive on separate threads, so lines can interleave in any order; count
+            # matches instead of discarding lines. A missed rebuild fails rather than hanging the suite.
+            deadline = time.monotonic() + 60
+            while sum(text in line for line in seen) < occurrence:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    self.fail(f"Watcher printed {text!r} fewer than {occurrence} times in 60 seconds: {seen}")
+                try:
+                    seen.append(lines.get(timeout=remaining))
+                except queue.Empty:
+                    pass
+
+        wait_for(str(self.output), 1)
+        # Edit only once the watcher has taken its snapshot, or the change could go unseen.
+        wait_for("Watching", 1)
         first = attachment(self.output, "channels.csv")
-        time.sleep(0.2)
         with (self.root / "events.csv").open("a", encoding="utf-8") as handle:
             handle.write("A,3,7,0\n")
-        self.assertEqual(process.stdout.readline().strip(), str(self.output))
+        wait_for(str(self.output), 2)
         self.assertNotEqual(first, attachment(self.output, "channels.csv"))
+        wait_for("Watching", 2)
         self.config["queries"]["channels"] = "SELECT broken FROM"
         self.write_report()
-        deadline = time.time() + 30
-        while "Report failed" not in (line := process.stderr.readline()) and time.time() < deadline:
-            pass
-        self.assertIn("Report failed", line)
+        wait_for("Report failed", 1)
+        wait_for("Watching", 3)
         self.assertIsNone(process.poll())
+
+    def test_schema_names_every_typo_with_its_location(self):
+        self.config["tables"] = {"channels": {"colums": {"errors": ",d"}}}
+        self.config["charts"]["errors"]["titel"] = "Typo"
+        self.write_report()
+        with self.assertRaises(ValueError) as caught:
+            reporter.build(self.report, self.output, {})
+        message = str(caught.exception)
+        self.assertIn("The report block does not match the report schema", message)
+        self.assertIn("charts.errors: Additional properties are not allowed ('titel' was unexpected)", message)
+        self.assertIn("tables.channels: Additional properties are not allowed ('colums' was unexpected)", message)
+        library = self.root / "library.yml"
+        library.write_text("charts:\n  extra: {query: channels, type: area, x: channel, y: errors}\n", encoding="utf-8")
+        self.config = {"include": ["library.yml"]}
+        self.report.write_text("```report\ninclude: [library.yml]\n```\n", encoding="utf-8")
+        expected = re.escape(str(library)) + r"(?s:.*)charts.extra.type: 'area' is not one of"
+        with self.assertRaisesRegex(ValueError, expected):
+            reporter.build(self.report, self.output, {})
+        printed = subprocess.run([sys.executable, "-m", "querymd", "schema"],
+                                 capture_output=True, text=True, check=True)
+        self.assertEqual(json.loads(printed.stdout)["title"], "querymd report or library definition")
+
+    def test_check_validates_everything_without_writing(self):
+        self.write_report()
+        command = [sys.executable, "-m", "querymd", "check", str(self.report)]
+        ok = subprocess.run(command, capture_output=True, text=True, check=False)
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+        self.assertIn("OK: 1 queries (2 rows), 1 charts, 0 tables, 2 references", ok.stdout)
+        self.assertFalse(self.output.exists())
+
+        library = self.root / "library.yml"
+        library.write_text(yaml.safe_dump({"charts": {"unused_broken": {"query": "channels", "x": "channel",
+                                                                        "y": "missing_column"}}}), encoding="utf-8")
+        self.config["include"] = ["library.yml"]
+        self.write_report()
+        reporter.build(self.report, self.output, {})
+        failed = subprocess.run(command, capture_output=True, text=True, check=False)
+        self.assertEqual(failed.returncode, 1)
+        self.assertIn("Check failed: Chart unused_broken: Invalid chart field: missing_column", failed.stderr)
+
+        library.write_text("{}\n", encoding="utf-8")
+        self.config["parameters"]["unused"] = 1
+        self.write_report()
+        warned = subprocess.run(command, capture_output=True, text=True, check=False)
+        self.assertEqual(warned.returncode, 0)
+        self.assertIn("Warning: Parameter unused", warned.stderr)
+        strict = subprocess.run([*command, "--strict"], capture_output=True, text=True, check=False)
+        self.assertEqual(strict.returncode, 1)
+        with_param = subprocess.run([*command, "--param", "group_id=B"], capture_output=True, text=True, check=False)
+        self.assertIn("(1 rows)", with_param.stdout)
 
 if __name__ == "__main__":
     unittest.main()

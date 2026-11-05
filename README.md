@@ -30,6 +30,23 @@ uv run querymd examples/measurements/report.md --watch
 A failed rebuild prints the error, keeps the previous report, and keeps watching.
 Add `--strict` to fail on charts, tables, or parameters the report defines but never uses.
 
+To validate a report without writing anything, for example in CI:
+
+```bash
+uv run querymd check examples/measurements/report.md
+```
+
+`check` loads the sources, runs every query, and compiles every chart and table, including
+library charts the report does not reference. It exits non-zero on the first problem.
+
+Report blocks and library files are checked against a JSON Schema, which catches misspelt
+settings. `querymd schema` prints it. For autocomplete in editors that use the YAML language
+server, start a library file with:
+
+```yaml
+# yaml-language-server: $schema=https://raw.githubusercontent.com/phlohouse/querymd/main/src/querymd/report.schema.json
+```
+
 ## Use your own data
 
 Create a Markdown report with a top fenced `report` YAML block. Declare CSV or read-only
@@ -42,7 +59,7 @@ For an existing report outside this folder:
 uv run --project /path/to/querymd querymd /path/to/your/report.md
 ```
 
-The HTML file goes beside the Markdown. Use `--output /path/to/output.html` to change it.
+The HTML file goes beside the Markdown. Use `-o` or `--output /path/to/output.html` to change it.
 Paths inside reports resolve relative to the report file, regardless of the working directory.
 The **Resolved definition** download includes imported definitions with overrides applied.
 
@@ -67,6 +84,7 @@ The package contains the renderer and its assets. It contains no project data or
 ## Validate locally
 
 ```bash
+uv run ruff check src tests
 uv run python -m unittest discover -s tests -v
 uv build --wheel --out-dir /tmp/querymd-dist
 ```
@@ -76,5 +94,6 @@ prevents package downloads. The default appearance uses locally bundled Inter Va
 and Departure Mono fonts with their licenses. Vega renders the charts with an
 Interfere-inspired categorical palette. The same series colours appear in light and dark modes;
 backgrounds, labels, and grid lines follow the system colour scheme, including live changes.
-PNG and SVG downloads match the displayed theme;
-static fallbacks also include both themes. Print uses the light version.
+PNG and SVG downloads are drawn in the browser and match the displayed theme.
+Each query's rows are stored once, however many charts use them. A light static SVG of each
+chart is the fallback without JavaScript and the version used for printing.
