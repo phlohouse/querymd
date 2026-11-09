@@ -42,10 +42,10 @@ NAME = re.compile(r"[a-zA-Z_][a-zA-Z0-9_]*\Z")
 # Inline references: {{ value:query.column }} or {{ param:name }}, each with an optional `| format`.
 INLINE = re.compile(r"\{\{\s*(value|param):([a-zA-Z_][a-zA-Z0-9_]*)(?:\.([^\s|{}]+))?\s*"
                     r"(?:\|\s*([^{}]*?)\s*)?\}\}")
-REFERENCE = re.compile(r"\{\{\s*(chart|table):([a-zA-Z_][a-zA-Z0-9_]*)\s*\}\}")
+REFERENCE = re.compile(r"\{\{\s*(chart|table|stats):([a-zA-Z_][a-zA-Z0-9_]*)\s*\}\}")
 ASSETS = Path(__file__).parent / "assets"
 SCHEMA = Path(__file__).parent / "report.schema.json"
-DEFINITIONS = ("sources", "queries", "charts", "tables", "parameters")
+DEFINITIONS = ("sources", "queries", "charts", "tables", "stats", "parameters")
 FILE_SOURCES = {"csv", "parquet", "json"}
 SOURCE_TYPES = FILE_SOURCES | {"duckdb", "iceberg"}
 GLOB_CHARACTERS = re.compile(r"[*?\[]")
@@ -568,8 +568,9 @@ def cell_text(value: object, spec: str | None, label: str) -> str:
             except ValueError:
                 pass
         try:
-            return format(value, spec)
-        except (TypeError, ValueError) as error:
+            # A spec with braces is a template with literal text, such as `{:+.1f} pts`.
+            return spec.format(value) if "{" in spec else format(value, spec)
+        except (TypeError, ValueError, IndexError, KeyError) as error:
             raise ValueError(f"{label}: format {spec!r} cannot apply to {value!r}") from error
     if isinstance(value, float):
         # Shortest stable form: 0.1 + 0.2 shows as 0.3; whole floats keep a decimal point.
@@ -788,6 +789,97 @@ def substitute_inline(tokens: list, plan: "Plan", results: "Results") -> list:
     return replaced
 
 
+def single_value(reference: str, results: "Results", label: str) -> object:
+    """The value of `query.column` from a query that returns exactly one row."""
+    name, _, column = reference.partition(".")
+    columns, rows = results.rows[name]
+    if column not in columns:
+        raise ValueError(f"{label}: query {name} has no column {column}; it returns {', '.join(columns)}")
+    if len(rows) != 1:
+        raise ValueError(f"{label}: query {name} returns {len(rows):,} rows; "
+                         "single values need a query that returns exactly one row")
+    return rows[0][column]
+
+
+def column_values(reference: str, results: "Results", label: str) -> list:
+    """Every value of `query.column`, in query order."""
+    name, _, column = reference.partition(".")
+    columns, rows = results.rows[name]
+    if column not in columns:
+        raise ValueError(f"{label}: query {name} has no column {column}; it returns {', '.join(columns)}")
+    return [row[column] for row in rows]
+
+
+def checked_reference(reference: object, queries: dict, label: str) -> None:
+    if not isinstance(reference, str) or "." not in reference:
+        raise ValueError(f"{label} must name a query column as query.column, not {reference!r}")
+    if reference.partition(".")[0] not in queries:
+        raise ValueError(f"{label}: unknown query {reference.partition('.')[0]}")
+
+
+def stat_items(name: str, stats: dict, queries: dict) -> list:
+    """Validated items of one `stats` strip."""
+    items = stats.get(name)
+    if not isinstance(items, list) or not items:
+        raise ValueError(f"Stats {name} must be a non-empty list of items")
+    for position, item in enumerate(items):
+        label = f"Stats {name} item {position + 1}"
+        mapping(item, label)
+        checked_reference(item.get("value"), queries, f"{label} value")
+        for key in ("delta", "trend"):
+            if key in item:
+                checked_reference(item[key], queries, f"{label} {key}")
+        if item.get("better", "higher") not in {"higher", "lower", "neither"}:
+            raise ValueError(f"{label}: better must be higher, lower or neither")
+    return items
+
+
+def sparkline(values: list) -> str:
+    """Mini bars of the last twelve values; the latest is highlighted."""
+    numbers = [value for value in values if isinstance(value, (int, float)) and not isinstance(value, bool)][-12:]
+    if len(numbers) < 2:
+        return ""
+    low, high = min(0, *numbers), max(numbers)
+    span = (high - low) or 1
+    width, gap, height = 4, 2, 22
+    bars = "".join(
+        f'<rect x="{index * (width + gap)}" y="{height - max(2, (value - low) / span * height):.1f}" '
+        f'width="{width}" height="{max(2, (value - low) / span * height):.1f}" rx="1" '
+        f'class="{"spark-now" if index == len(numbers) - 1 else "spark-bar"}"/>'
+        for index, value in enumerate(numbers))
+    return (f'<svg class="spark" width="{len(numbers) * (width + gap) - gap}" height="{height}" '
+            f'aria-hidden="true">{bars}</svg>')
+
+
+def stats_html(name: str, plan: "Plan", results: "Results") -> str:
+    cells = []
+    for position, item in enumerate(stat_items(name, plan.stats, plan.queries)):
+        label = f"Stats {name} item {position + 1}"
+        value = cell_text(single_value(item["value"], results, label), item.get("format"), label)
+        delta = ""
+        if "delta" in item:
+            change = single_value(item["delta"], results, f"{label} delta")
+            better = item.get("better", "higher")
+            if isinstance(change, (int, float)) and not isinstance(change, bool) and change != 0:
+                rising = change > 0
+                tone = "" if better == "neither" else " good" if rising == (better == "higher") else " bad"
+                text = cell_text(abs(change), item.get("delta_format", item.get("format")), f"{label} delta")
+                pill = f'<span class="delta{tone}">{"↑" if rising else "↓"} {html.escape(text)}</span>'
+            else:
+                pill = '<span class="delta">No change</span>' if change == 0 else ""
+            compare = (f'<span class="compare">{resolved_text(item["compare"], plan, results)}</span>'
+                       if item.get("compare") else "")
+            delta = f'<div class="stat-delta">{pill}{compare}</div>'
+        elif item.get("compare"):
+            compare = resolved_text(item["compare"], plan, results)
+            delta = f'<div class="stat-delta"><span class="compare">{compare}</span></div>'
+        spark = sparkline(column_values(item["trend"], results, f"{label} trend")) if "trend" in item else ""
+        title = resolved_text(str(item.get("label", "")), plan, results)
+        cells.append(f'<div class="stat"><div class="stat-label">{title}</div><div class="stat-value">'
+                     f'<span>{html.escape(value)}</span>{spark}</div>{delta}</div>')
+    return f'<div class="stats">{"".join(cells)}</div>'
+
+
 @dataclass
 class Plan:
     """A resolved report: composed definitions, effective parameters and parsed Markdown."""
@@ -814,6 +906,10 @@ class Plan:
     @property
     def tables(self) -> dict:
         return self.config.get("tables", {})
+
+    @property
+    def stats(self) -> dict:
+        return self.config.get("stats", {})
 
     @property
     def referenced(self) -> set:
@@ -882,6 +978,11 @@ def resolve(report: Path, overrides: dict) -> Plan:
             raise ValueError(f"Unknown chart reference: {name}")
         if kind == "table":
             table_settings(name, plan.tables, plan.queries)
+        if kind == "stats" and name not in plan.stats:
+            raise ValueError(f"Unknown stats reference: {name}")
+    for name in plan.stats:
+        named(name)
+        stat_items(name, plan.stats, plan.queries)
     return plan
 
 
@@ -906,8 +1007,8 @@ def execute(plan: Plan) -> Results:
 
 def warn_unused(plan: Plan, results: Results) -> None:
     """Warn about charts, tables and parameters written in the report but never used."""
-    for kind in ("chart", "table"):
-        for name in sorted(plan.local[kind + "s"] - {name for k, name in plan.referenced if k == kind}):
+    for kind, key in (("chart", "charts"), ("table", "tables"), ("stats", "stats")):
+        for name in sorted(plan.local[key] - {name for k, name in plan.referenced if k == kind}):
             warnings.warn(f"{kind.capitalize()} {name} is defined in the report but never referenced; "
                           f"add {{{{ {kind}:{name} }}}} or remove it", UnusedDefinitionWarning, stacklevel=3)
     mentioned = {match[2] for match in plan.inline if match[1] == "param"}
@@ -1006,6 +1107,8 @@ def render(plan: Plan, results: Results) -> str:
     for index, kind, name in plan.found:
         if kind == "chart":
             replacement = chart_html[name]
+        elif kind == "stats":
+            replacement = stats_html(name, plan, results)
         else:
             query, columns, limit = table_settings(name, plan.tables, plan.queries)
             replacement = (table_html(*results.rows[query], columns, name, limit) +
@@ -1131,6 +1234,8 @@ def check(report: Path, overrides: dict) -> dict:
         table_html(*results.rows[query], columns, name, limit)
     for match in plan.inline:
         inline_text(match, plan, results)
+    for name in plan.stats:
+        stats_html(name, plan, results)
     return {"queries": len(plan.queries), "rows": sum(len(rows) for _, rows in results.rows.values()),
             "charts": len(plan.charts), "tables": len(plan.tables), "references": len(plan.found),
             "values": len(plan.inline)}

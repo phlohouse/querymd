@@ -65,6 +65,12 @@
       "propertyNames": {"$ref": "#/$defs/name"},
       "additionalProperties": {"$ref": "#/$defs/table"}
     },
+    "stats": {
+      "type": "object",
+      "description": "KPI strips, shown with {{ stats:name }}.",
+      "propertyNames": {"$ref": "#/$defs/name"},
+      "additionalProperties": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/stat"}}
+    },
     "evidence": {
       "type": "array",
       "items": {"type": "string"},
@@ -116,6 +122,22 @@
           "type": "object",
           "description": "A Vega-Lite spec without data; the chart's query supplies the rows."
         }
+      }
+    },
+    "reference": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*\\..+$", "description": "query.column"},
+    "stat": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["label", "value"],
+      "properties": {
+        "label": {"type": "string"},
+        "value": {"$ref": "#/$defs/reference", "description": "A column of a single-row query."},
+        "format": {"type": "string", "description": "Python format, or a template such as '{:,.0f} L'."},
+        "delta": {"$ref": "#/$defs/reference", "description": "The change, shown as a pill with an arrow."},
+        "delta_format": {"type": "string", "description": "Format for the change; defaults to format."},
+        "compare": {"type": "string", "description": "Text after the change, such as 'vs. last week'."},
+        "better": {"enum": ["higher", "lower", "neither"], "description": "Which direction is good; default higher."},
+        "trend": {"$ref": "#/$defs/reference", "description": "A column of a multi-row query, shown as mini bars."}
       }
     },
     "column": {

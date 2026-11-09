@@ -98,5 +98,46 @@ class ComponentTest(unittest.TestCase):
         self.assertNotRegex(html, re.escape('href="https://example.com"') + r"[^>]*class=")
 
 
+    def test_stats_strip_shows_values_deltas_and_trends(self):
+        self.config["queries"] |= {
+            "change": "SELECT 131 AS users, 9 AS users_change, 0.73 AS answered, 4.0 AS answered_pts, "
+                      "12 AS escalations, -7 AS escalation_change, 5 AS flat, 0 AS flat_change",
+            "weekly": "SELECT * FROM (VALUES (1, 90), (2, 110), (3, 131)) AS t(week, users)",
+        }
+        self.config["stats"] = {"headline": [
+            {"label": "Active users", "value": "change.users", "format": ",d", "delta": "change.users_change",
+             "compare": "vs. last week", "trend": "weekly.users"},
+            {"label": "Answered", "value": "change.answered", "format": ".0%", "delta": "change.answered_pts",
+             "delta_format": "{:.0f} pts", "compare": "vs. {{ param:week }}"},
+            {"label": "Escalations", "value": "change.escalations", "delta": "change.escalation_change",
+             "better": "lower"},
+            {"label": "Batches", "value": "change.flat", "delta": "change.flat_change", "better": "neither"},
+        ]}
+        html = self.build("# Title\n\n{{ stats:headline }}\n")
+        self.assertIn('<div class="stats"><div class="stat"><div class="stat-label">Active users</div>', html)
+        self.assertIn('<span>131</span><svg class="spark"', html)
+        self.assertEqual(html.count('class="spark-now"'), 1)
+        self.assertIn('<span class="delta good">↑ 9</span><span class="compare">vs. last week</span>', html)
+        self.assertIn('<span>73%</span>', html)
+        self.assertIn('<span class="delta good">↑ 4 pts</span><span class="compare">vs. 2026-11-02</span>', html)
+        self.assertIn('<span class="delta good">↓ 7</span>', html)
+        self.assertIn('<span class="delta">No change</span>', html)
+
+        self.config["stats"]["headline"][3]["better"] = "sideways"
+        with self.assertRaisesRegex(ValueError, "sideways"):
+            self.build("{{ stats:headline }}\n")
+        self.config["stats"] = {"headline": [{"label": "Users", "value": "weekly.users"}]}
+        with self.assertRaisesRegex(ValueError, "query weekly returns 3 rows"):
+            self.build("{{ stats:headline }}\n")
+        with self.assertRaisesRegex(ValueError, "Unknown stats reference: other"):
+            self.build("{{ stats:other }}\n")
+        self.config["stats"] = {"headline": [{"label": "Users", "value": "change.users", "format": "{:.1f} pts"}]}
+        self.assertIn("<span>131.0 pts</span>", self.build("{{ stats:headline }}\n"))
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            self.build("# Nothing referenced\n")
+        self.assertTrue(any("Stats headline is defined in the report but never referenced" in str(item.message)
+                            for item in caught))
+
 if __name__ == "__main__":
     unittest.main()

@@ -230,6 +230,32 @@ tags:
 paragraph after the headline is styled as the lead, so make it the summary a reader would
 stop at.
 
+## KPI strips
+
+A `stats` definition is a strip of headline numbers, shown with `{{ stats:name }}`:
+
+```yaml
+stats:
+  headline:
+    - label: Mean yield
+      value: summary.mean_yield        # a column of a single-row query
+      format: .1%
+      delta: summary.yield_change_pts  # optional: the change, as a pill
+      delta_format: "{:.1f} pts"
+      compare: vs. last week
+      better: higher                   # higher (default), lower, or neither
+      trend: weeks.mean_yield          # optional: a column of a multi-row query, as mini bars
+```
+
+The delta pill shows an arrow for the direction and the size of the change, green when the
+change goes the `better` way, red when it does not, and neutral for `neither`. A change of
+zero shows "No change". `trend` draws the last twelve values as bars, highlighting the latest.
+`label` and `compare` may hold inline references. Stats defined in the report but never shown
+warn like unused charts.
+
+Formats here and in tables may also be templates with literal text: `"{:.1f} pts"` or
+`"{:,.0f} L"`.
+
 ## Callouts, cards and chips
 
 A callout sets a finding apart. The first word after `callout` is its kind (`info`, `good`,

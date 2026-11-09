@@ -87,6 +87,22 @@ pre code { background: none; border: 0; padding: 0; }
 .tags { display: flex; flex-wrap: wrap; gap: 6px; margin: -2px 0 22px; }
 h1 + .lead { margin-top: 18px; }
 
+/* KPI strips */
+.stats {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  border: 1px solid var(--rule); border-radius: var(--radius); margin: 8px 0 32px; overflow: hidden;
+  background: var(--paper);
+}
+.stat { padding: 16px 18px 15px; border-left: 1px solid var(--rule); margin-left: -1px; border-top: 1px solid var(--rule); margin-top: -1px; }
+.stat-label { font-size: 12.5px; color: var(--muted); margin-bottom: 4px; }
+.stat-value { display: flex; align-items: flex-end; justify-content: space-between; gap: 10px; }
+.stat-value > span { font-size: 30px; font-weight: 600; letter-spacing: -.025em; line-height: 1.15; font-variant-numeric: tabular-nums; }
+.stat-delta { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 8px; font-size: 12px; }
+.stat-delta .compare { color: var(--faint); }
+.spark { flex: none; margin-bottom: 5px; }
+.spark-bar { fill: var(--track); }
+.spark-now { fill: var(--accent); }
+
 /* Callouts */
 .callout {
   border: 1px solid var(--rule); border-radius: var(--radius); padding: 16px 18px; margin: 20px 0 28px;
