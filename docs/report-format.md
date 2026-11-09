@@ -178,6 +178,24 @@ tables:
       volume_l: ',.2f'
 ```
 
+A column can also draw an inline bar, flag values past a threshold, or show a change as a
+coloured pill:
+
+```yaml
+tables:
+  lines:
+    columns:
+      mean_yield: {label: Mean yield, format: .1%, bar: 1, warn_below: 0.7}
+      change_pts: {label: vs. last week, format: "{:+.1f} pts", delta: higher}
+      seats: {bar: true, warn_above: 30}
+```
+
+`bar: true` scales bars to the largest value shown; a number such as `bar: 1` is a fixed
+maximum, which suits rates. `warn_below` and `warn_above` colour the cell and its bar.
+`delta` shows the value as a pill, green when it moves the good way (`higher` or `lower`) and
+red when it doesn't; `neither` keeps it neutral. Negative numbers display with a true minus
+sign everywhere in the report; downloads keep the raw values.
+
 Set `limit` to show only the first rows of a long result; a note under the table gives the
 total, and the CSV download keeps every row:
 

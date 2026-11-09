@@ -160,6 +160,13 @@ th { background: var(--tint); color: var(--muted); font-weight: 500; font-size: 
 tbody tr:last-child td { border-bottom: 0; }
 th.num, td.num { text-align: right; }
 .content > table { border: 1px solid var(--rule); border-radius: var(--radius); border-collapse: separate; border-spacing: 0; overflow: hidden; margin: 20px 0; }
+td.bar-cell { white-space: nowrap; }
+.cell-bar { display: inline-block; width: 92px; height: 6px; border-radius: 3px; background: var(--track); vertical-align: middle; margin-right: 14px; overflow: hidden; }
+.cell-bar > span { display: block; height: 100%; border-radius: 3px; background: var(--bar); }
+.cell-value { display: inline-block; min-width: 3.4em; text-align: right; font-weight: 600; }
+td.warn-cell { color: var(--warn); }
+td.warn-cell .cell-bar > span { background: var(--warn); }
+td .delta { font-size: 12.5px; }
 .table-note { color: var(--faint); font-size: 12.5px; margin: 8px 0 0; }
 
 /* Chips, status dots and delta pills */

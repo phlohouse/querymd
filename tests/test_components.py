@@ -139,5 +139,32 @@ class ComponentTest(unittest.TestCase):
         self.assertTrue(any("Stats headline is defined in the report but never referenced" in str(item.message)
                             for item in caught))
 
+    def test_table_columns_draw_bars_thresholds_and_deltas(self):
+        self.config["queries"]["teams"] = (
+            "SELECT * FROM (VALUES ('Finance', 0.92, 3.5, 18), ('Legal', 0.43, -2.0, 6), ('Ops', 0.5, 0.0, 9)) "
+            "AS t(team, utilization, change, seats)")
+        self.config["tables"] = {"teams": {"columns": {
+            "utilization": {"format": ".0%", "bar": 1, "warn_below": 0.5},
+            "change": {"format": "{:+.1f} pts", "delta": "higher"},
+            "seats": {"bar": True, "warn_above": 10},
+        }}}
+        html = self.build("{{ table:teams }}\n")
+        self.assertIn("<td class='num bar-cell'><span class=\"cell-bar\"><span style=\"width:92.0%\"></span></span>"
+                      "<span class=\"cell-value\">92%</span></td>", html)
+        self.assertIn("<td class='num warn-cell bar-cell'><span class=\"cell-bar\"><span style=\"width:43.0%\">", html)
+        self.assertIn("<span class=\"delta good\">+3.5 pts</span>", html)
+        self.assertIn("<span class=\"delta bad\">\u22122.0 pts</span>", html)
+        self.assertIn("<span class=\"delta\">+0.0 pts</span>", html)
+        self.assertIn("<td class='num warn-cell bar-cell'><span class=\"cell-bar\"><span style=\"width:100.0%\">", html)
+        self.assertIn("<span style=\"width:33.3%\"></span></span><span class=\"cell-value\">6</span>", html)
+        for column, message in [({"bar": -1}, "does not match the report schema"),
+                                ({"delta": "up"}, "does not match the report schema"),
+                                ({"warn_below": "low"}, "does not match the report schema")]:
+            self.config["tables"]["teams"]["columns"]["seats"] = column
+            with self.subTest(column=column), self.assertRaisesRegex(ValueError, message):
+                self.build("{{ table:teams }}\n")
+        with self.assertRaisesRegex(ValueError, "bar must be true or a positive maximum"):
+            reporter.table_settings("teams", {"teams": {"columns": {"seats": {"bar": 0}}}}, {"teams": "SELECT 1"})
+
 if __name__ == "__main__":
     unittest.main()

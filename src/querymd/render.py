@@ -547,9 +547,17 @@ def table_settings(name: str, tables: dict, queries: dict) -> tuple[str, dict, i
             if isinstance(value, str):
                 value = {"format": value}
             value = mapping(value, f"Table {name}: columns.{column}")
-            unknown = value.keys() - {"format", "label"}
+            unknown = value.keys() - COLUMN_SETTINGS
             if unknown:
                 raise ValueError(f"Table {name}: columns.{column} has unknown fields {', '.join(sorted(unknown))}")
+            bar = value.get("bar", False)
+            if not (isinstance(bar, bool) or (isinstance(bar, (int, float)) and bar > 0)):
+                raise ValueError(f"Table {name}: columns.{column}.bar must be true or a positive maximum")
+            if value.get("delta", "higher") not in {"higher", "lower", "neither"}:
+                raise ValueError(f"Table {name}: columns.{column}.delta must be higher, lower or neither")
+            for key in ("warn_below", "warn_above"):
+                if key in value and (isinstance(value[key], bool) or not isinstance(value[key], (int, float))):
+                    raise ValueError(f"Table {name}: columns.{column}.{key} must be a number")
             columns[str(column)] = value
         return query, columns, limit
     if name in queries:
@@ -558,6 +566,14 @@ def table_settings(name: str, tables: dict, queries: dict) -> tuple[str, dict, i
 
 
 def cell_text(value: object, spec: str | None, label: str) -> str:
+    """Display text for a value. Negative numbers get a true minus sign; downloads keep raw values."""
+    text = formatted(value, spec, label)
+    if is_number(value) and value < 0:
+        text = re.sub(r"^([^\d-]*)-", "\\1\u2212", text, count=1)
+    return text
+
+
+def formatted(value: object, spec: str | None, label: str) -> str:
     if value is None:
         return "—"
     if spec is not None:
@@ -579,6 +595,13 @@ def cell_text(value: object, spec: str | None, label: str) -> str:
     return str(value)
 
 
+COLUMN_SETTINGS = {"format", "label", "bar", "warn_below", "warn_above", "delta"}
+
+
+def is_number(value: object) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
 def table_html(columns: list, rows: list, settings: dict | None = None, name: str = "table",
                limit: int | None = None) -> str:
     settings = settings or {}
@@ -597,9 +620,33 @@ def table_html(columns: list, rows: list, settings: dict | None = None, name: st
 
     head = "".join(f"<th scope='col'{attributes(column)}>"
                    f"{html.escape(str(settings.get(column, {}).get('label', column)))}</th>" for column in columns)
+    # Bars scale to a fixed maximum, or to the largest value shown.
+    scale = {}
+    for column, options in settings.items():
+        if options.get("bar"):
+            values = [abs(row[column]) for row in rows if is_number(row[column])]
+            scale[column] = options["bar"] if options["bar"] is not True else max(values, default=0) or 1
+
     def cell(row: dict, column: str) -> str:
-        text = cell_text(row[column], settings.get(column, {}).get("format"), f"Table {name} column {column}")
-        return f"<td{attributes(column)}>{html.escape(text)}</td>"
+        options = settings.get(column, {})
+        value = row[column]
+        text = html.escape(cell_text(value, options.get("format"), f"Table {name} column {column}"))
+        classes = ["num"] if column in numeric else []
+        if is_number(value) and (("warn_below" in options and value < options["warn_below"])
+                                 or ("warn_above" in options and value > options["warn_above"])):
+            classes.append("warn-cell")
+        if "delta" in options and is_number(value):
+            better = options["delta"]
+            tone = "" if value == 0 or better == "neither" else (
+                " good" if (value > 0) == (better == "higher") else " bad")
+            text = f'<span class="delta{tone}">{text}</span>'
+        if column in scale and is_number(value):
+            width = max(0.0, min(100.0, abs(value) / scale[column] * 100))
+            classes.append("bar-cell")
+            text = (f'<span class="cell-bar"><span style="width:{width:.1f}%"></span></span>'
+                    f'<span class="cell-value">{text}</span>')
+        attribute = f" class='{' '.join(classes)}'" if classes else ""
+        return f"<td{attribute}>{text}</td>"
 
     body = "".join("<tr>" + "".join(cell(row, column) for column in columns) + "</tr>" for row in rows)
     note = ""

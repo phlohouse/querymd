@@ -148,7 +148,14 @@
           "additionalProperties": false,
           "properties": {
             "label": {"type": "string"},
-            "format": {"type": "string"}
+            "format": {"type": "string"},
+            "bar": {
+              "anyOf": [{"type": "boolean"}, {"type": "number", "exclusiveMinimum": 0}],
+              "description": "Draw an inline bar: true scales to the largest value, a number is a fixed maximum."
+            },
+            "warn_below": {"type": "number", "description": "Highlight values below this."},
+            "warn_above": {"type": "number", "description": "Highlight values above this."},
+            "delta": {"enum": ["higher", "lower", "neither"], "description": "Show as a change pill; which direction is good."}
           }
         }
       ]
