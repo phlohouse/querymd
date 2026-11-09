@@ -135,6 +135,11 @@ figure {
   margin: 20px 0 6px; padding: 20px 20px 12px; border: 1px solid var(--rule);
   border-radius: var(--radius); background: var(--chart-bg);
 }
+.chart-headline { margin: 0 0 6px; }
+.headline-row { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.headline-value { font-size: 30px; font-weight: 600; letter-spacing: -.025em; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.headline-delta { display: flex; align-items: center; gap: 6px; font-size: 12px; }
+.headline-delta .compare { color: var(--faint); }
 .viz, .interactive { overflow-x: auto; }
 .interactive.vega-embed { display: block; width: 100%; }
 .viz svg, .viz img { display: block; max-width: 100%; height: auto; }

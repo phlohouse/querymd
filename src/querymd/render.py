@@ -52,7 +52,9 @@ GLOB_CHARACTERS = re.compile(r"[*?\[]")
 SCALARS = (str, int, float, bool, date, type(None))
 BUILT_IN_CHART_FIELDS = {
     "type", "x", "y", "series", "title", "subtitle", "x_label", "y_label", "y_format", "y_lower", "y_upper",
+    "x_format", "highlight", "labels", "label_format",
 }
+ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}([T ][\d:.]+)?\Z")
 # Build-time images and the browser bundle compile with the Vega-Lite version Altair emits.
 VEGA_LITE = ".".join(alt.SCHEMA_VERSION.lstrip("v").split(".")[:2])
 # Characters left literal in percent-encoded data URLs; all are safe inside a double-quoted attribute.
@@ -387,7 +389,10 @@ def theme(*, dark: bool) -> dict:
                    "labelColor": muted, "symbolType": "square", "symbolSize": 70, "columnPadding": 14,
                    "offset": 12},
         "header": {"labelColor": muted, "titleColor": muted},
-        "range": {"category": DARK_PALETTE if dark else PALETTE}, "line": {"strokeWidth": 2},
+        "range": {"category": DARK_PALETTE if dark else PALETTE,
+                  # `highlight` charts: everything else recedes, the highlighted value takes the accent.
+                  "highlight": ["#3a3a3f", DARK_PALETTE[0]] if dark else ["#cfcfd4", PALETTE[0]],
+                  "highlight_text": [muted, ink]}, "line": {"strokeWidth": 2},
         "point": {"filled": True, "size": 42}, "bar": {"cornerRadiusEnd": 4},
         "scale": {"bandPaddingInner": 0.38, "bandPaddingOuter": 0.22, "offsetBandPaddingInner": 0.12},
         # Vega's black default vanishes in dark mode.
@@ -446,6 +451,17 @@ def chart_spec(settings: dict, columns: list, rows: list, *, dark: bool = False)
     return themed(chart_body(settings, columns, rows), dark=dark)
 
 
+def named_ranges(node: object) -> object:
+    """Swap ["@name"] placeholders for theme range names, which Altair's validation does not know."""
+    if isinstance(node, dict):
+        return {key: named_ranges(value) for key, value in node.items()}
+    if isinstance(node, list):
+        if len(node) == 1 and isinstance(node[0], str) and node[0].startswith("@"):
+            return node[0][1:]
+        return [named_ranges(item) for item in node]
+    return node
+
+
 def chart_body(settings: dict, columns: list, rows: list) -> dict:
     """A chart's Vega-Lite spec with its rows inline and no theme."""
     if "vega_lite" in settings:
@@ -479,9 +495,16 @@ def chart_body(settings: dict, columns: list, rows: list) -> dict:
         chart = chart.mark_bar()
     else:
         chart = chart.mark_point()
+    x_axis = {"labelAngle": 0, "labelOverlap": True}
+    if "x_format" in settings:
+        dates = [row[x] for row in rows if row[x] is not None]
+        if xt != "temporal" and dates and all(isinstance(value, str) and ISO_DATE.match(value) for value in dates):
+            # Dates on an ordinal axis arrive as ISO text; format them as UTC so labels never shift a day.
+            x_axis["labelExpr"] = f"utcFormat(toDate(datum.value), {json.dumps(settings['x_format'])})"
+        else:
+            x_axis["format"] = settings["x_format"]
     encoding = {
-        "x": alt.X(field=x, type=xt, title=settings.get("x_label", x),
-                   axis=alt.Axis(labelAngle=0, labelOverlap=True)),
+        "x": alt.X(field=x, type=xt, title=settings.get("x_label", x), axis=alt.Axis(**x_axis)),
         "y": alt.Y(field=y, type=yt, title=settings.get("y_label", y),
                    axis=alt.Axis(format=settings.get("y_format", ",.2~f"))),
         "tooltip": tooltip,
@@ -492,6 +515,19 @@ def chart_body(settings: dict, columns: list, rows: list) -> dict:
         encoding["color"] = alt.Color(field=series, type=st, scale=alt.Scale(domain=domain))
         if kind == "bar" and series != x:
             encoding["xOffset"] = alt.XOffset(field=series, type=st)
+
+    highlighted = None
+    if "highlight" in settings:
+        if "series" in settings:
+            raise ValueError("highlight colours one x value against the rest, so it cannot be combined with series")
+        target = settings["highlight"]
+        if target == "last":
+            target = next((row[x] for row in reversed(rows) if row[x] is not None), None)
+        target = json_value(target)
+        highlighted = f"datum[{json.dumps(x)}] === {json.dumps(target)} ? 'current' : 'other'"
+        encoding["color"] = alt.Color(field="highlighted", type="nominal", legend=None,
+                                      scale=alt.Scale(domain=["other", "current"], range=["@highlight"]))
+        chart = chart.transform_calculate(highlighted=highlighted)
 
     chart = chart.encode(**encoding)
     if "y_lower" in settings or "y_upper" in settings:
@@ -518,8 +554,25 @@ def chart_body(settings: dict, columns: list, rows: list) -> dict:
         low_tick = ticks.encode(y=alt.Y(field=lower, type="quantitative"))
         high_tick = ticks.encode(y=alt.Y(field=upper, type="quantitative"))
         chart = alt.layer(chart, rule, low_tick, high_tick)
-    spec = chart.properties(width=720, height=300,
-        title=alt.TitleParams(settings.get("title", y), subtitle=settings.get("subtitle", ""))).to_dict()
+    if settings.get("labels"):
+        text = alt.Chart(alt.Data(values=rows)).mark_text(baseline="bottom", dy=-6, fontWeight=500)
+        label_encoding = {key: value for key, value in encoding.items() if key in {"x", "y", "xOffset"}}
+        label_encoding["text"] = alt.Text(field=y, type="quantitative",
+                                          format=settings.get("label_format", settings.get("y_format", ",.2~f")))
+        if highlighted:
+            text = text.transform_calculate(highlighted=highlighted)
+            label_encoding["color"] = alt.Color(field="highlighted", type="nominal", legend=None,
+                                                scale=alt.Scale(domain=["other", "current"], range=["@highlight_text"]))
+        chart = alt.layer(chart, text.encode(**label_encoding))
+        if highlighted:
+            # Bars and labels use different highlight ranges, so their colour scales stay separate.
+            chart = chart.resolve_scale(color="independent")
+    # A chart with a headline above it needs no title of its own unless one is set.
+    title = settings.get("title", None if "headline" in settings else y)
+    properties = {"width": 720, "height": 300}
+    if title is not None:
+        properties["title"] = alt.TitleParams(title, subtitle=settings.get("subtitle", ""))
+    spec = named_ranges(chart.properties(**properties).to_dict())
     # Altair may hoist rows into named datasets; keep one inline copy that render() can swap for a reference.
     spec.pop("datasets", None)
     spec["data"] = {"values": rows}
@@ -864,20 +917,23 @@ def checked_reference(reference: object, queries: dict, label: str) -> None:
         raise ValueError(f"{label}: unknown query {reference.partition('.')[0]}")
 
 
+def checked_stat(item: object, queries: dict, label: str) -> None:
+    mapping(item, label)
+    checked_reference(item.get("value"), queries, f"{label} value")
+    for key in ("delta", "trend"):
+        if key in item:
+            checked_reference(item[key], queries, f"{label} {key}")
+    if item.get("better", "higher") not in {"higher", "lower", "neither"}:
+        raise ValueError(f"{label}: better must be higher, lower or neither")
+
+
 def stat_items(name: str, stats: dict, queries: dict) -> list:
     """Validated items of one `stats` strip."""
     items = stats.get(name)
     if not isinstance(items, list) or not items:
         raise ValueError(f"Stats {name} must be a non-empty list of items")
     for position, item in enumerate(items):
-        label = f"Stats {name} item {position + 1}"
-        mapping(item, label)
-        checked_reference(item.get("value"), queries, f"{label} value")
-        for key in ("delta", "trend"):
-            if key in item:
-                checked_reference(item[key], queries, f"{label} {key}")
-        if item.get("better", "higher") not in {"higher", "lower", "neither"}:
-            raise ValueError(f"{label}: better must be higher, lower or neither")
+        checked_stat(item, queries, f"Stats {name} item {position + 1}")
     return items
 
 
@@ -898,33 +954,46 @@ def sparkline(values: list) -> str:
             f'aria-hidden="true">{bars}</svg>')
 
 
+def stat_parts(item: dict, label: str, plan: "Plan", results: "Results") -> tuple[str, str, str]:
+    """The title, value text and delta row of one stat or chart headline, as HTML."""
+    value = html.escape(cell_text(single_value(item["value"], results, label), item.get("format"), label))
+    pill = ""
+    if "delta" in item:
+        change = single_value(item["delta"], results, f"{label} delta")
+        better = item.get("better", "higher")
+        if is_number(change) and change != 0:
+            rising = change > 0
+            tone = "" if better == "neither" else " good" if rising == (better == "higher") else " bad"
+            text = cell_text(abs(change), item.get("delta_format", item.get("format")), f"{label} delta")
+            pill = f'<span class="delta{tone}">{"↑" if rising else "↓"} {html.escape(text)}</span>'
+        elif change == 0:
+            pill = '<span class="delta">No change</span>'
+    compare = (f'<span class="compare">{resolved_text(item["compare"], plan, results)}</span>'
+               if item.get("compare") else "")
+    delta = f'<div class="stat-delta">{pill}{compare}</div>' if pill or compare else ""
+    return resolved_text(str(item.get("label", "")), plan, results), value, delta
+
+
 def stats_html(name: str, plan: "Plan", results: "Results") -> str:
     cells = []
     for position, item in enumerate(stat_items(name, plan.stats, plan.queries)):
         label = f"Stats {name} item {position + 1}"
-        value = cell_text(single_value(item["value"], results, label), item.get("format"), label)
-        delta = ""
-        if "delta" in item:
-            change = single_value(item["delta"], results, f"{label} delta")
-            better = item.get("better", "higher")
-            if isinstance(change, (int, float)) and not isinstance(change, bool) and change != 0:
-                rising = change > 0
-                tone = "" if better == "neither" else " good" if rising == (better == "higher") else " bad"
-                text = cell_text(abs(change), item.get("delta_format", item.get("format")), f"{label} delta")
-                pill = f'<span class="delta{tone}">{"↑" if rising else "↓"} {html.escape(text)}</span>'
-            else:
-                pill = '<span class="delta">No change</span>' if change == 0 else ""
-            compare = (f'<span class="compare">{resolved_text(item["compare"], plan, results)}</span>'
-                       if item.get("compare") else "")
-            delta = f'<div class="stat-delta">{pill}{compare}</div>'
-        elif item.get("compare"):
-            compare = resolved_text(item["compare"], plan, results)
-            delta = f'<div class="stat-delta"><span class="compare">{compare}</span></div>'
+        title, value, delta = stat_parts(item, label, plan, results)
         spark = sparkline(column_values(item["trend"], results, f"{label} trend")) if "trend" in item else ""
-        title = resolved_text(str(item.get("label", "")), plan, results)
         cells.append(f'<div class="stat"><div class="stat-label">{title}</div><div class="stat-value">'
-                     f'<span>{html.escape(value)}</span>{spark}</div>{delta}</div>')
+                     f'<span>{value}</span>{spark}</div>{delta}</div>')
     return f'<div class="stats">{"".join(cells)}</div>'
+
+
+def headline_html(name: str, plan: "Plan", results: "Results") -> str:
+    """The number above a chart, such as `This week 1,910 ↑ 41% since 1 Mar`."""
+    item = plan.charts[name].get("headline")
+    if not item:
+        return ""
+    title, value, delta = stat_parts(item, f"Chart {name} headline", plan, results)
+    delta = delta.replace('class="stat-delta"', 'class="headline-delta"')
+    return (f'<div class="chart-headline"><div class="stat-label">{title}</div>'
+            f'<div class="headline-row"><span class="headline-value">{value}</span>{delta}</div></div>')
 
 
 @dataclass
@@ -1020,6 +1089,8 @@ def resolve(report: Path, overrides: dict) -> Plan:
             raise ValueError(f"Chart {name}: missing required field query")
         if settings["query"] not in plan.queries:
             raise ValueError(f"Chart {name}: unknown query {settings['query']}")
+        if "headline" in settings:
+            checked_stat(settings["headline"], plan.queries, f"Chart {name} headline")
     for _, kind, name in plan.found:
         if kind == "chart" and name not in plan.charts:
             raise ValueError(f"Unknown chart reference: {name}")
@@ -1079,7 +1150,14 @@ def csv_bytes(columns: list, rows: list) -> bytes:
     return buffer.getvalue().encode()
 
 
-def chart_error(name: str, error: ValueError) -> ValueError:
+# vl-convert raises ValueError; Altair raises its own schema error for settings it cannot express.
+CHART_ERRORS = (ValueError, alt.utils.schemapi.SchemaValidationError)
+
+
+def chart_error(name: str, error: Exception) -> ValueError:
+    if isinstance(error, alt.utils.schemapi.SchemaValidationError):
+        # Altair's message runs to a page of schema detail; its first sentence names the problem.
+        return ValueError(f"Chart {name}: {str(error).strip().splitlines()[0]}")
     # Drop vl-convert's JavaScript stack frames; keep the Vega-Lite message.
     message = " ".join(line.strip() for line in str(error).splitlines()
                        if line.strip() and not line.strip().startswith("at "))
@@ -1138,7 +1216,7 @@ def render(plan: Plan, results: Results) -> str:
                 png = vl_convert.vegalite_to_png(light, vl_version=VEGA_LITE, scale=2)
                 fallback = (f'<img src="data:image/png;base64,{base64.b64encode(png).decode("ascii")}" '
                             f'alt="{html.escape(str(body.get("title", name)), quote=True)}">')
-        except ValueError as error:
+        except CHART_ERRORS as error:
             raise chart_error(name, error) from error
         # Rows are stored once per query; charts reference them by name.
         specs[name] = body | {"data": {"name": query}}
@@ -1147,7 +1225,8 @@ def render(plan: Plan, results: Results) -> str:
         empty = '<p class="notice">No observations match this query.</p>' if not rows else ""
         exports = ('<span class="exports" hidden>Download <button type="button" data-export="png">PNG</button> · '
                    '<button type="button" data-export="svg">SVG</button></span>')
-        chart_html[name] = (f'<figure><div class="viz" data-chart="{name}">{fallback}</div>{empty}'
+        chart_html[name] = (f'<figure>{headline_html(name, plan, results)}'
+                            f'<div class="viz" data-chart="{name}">{fallback}</div>{empty}'
                             f'<figcaption>{exports}</figcaption></figure>' +
                             workings(plan.queries[query], csv_links[query]))
     tokens = substitute_inline(plan.tokens, plan, results)
@@ -1274,7 +1353,7 @@ def check(report: Path, overrides: dict) -> dict:
         columns, rows = results.rows[settings["query"]]
         try:
             vl_convert.vegalite_to_vega(chart_spec(settings, columns, rows), vl_version=VEGA_LITE)
-        except ValueError as error:
+        except CHART_ERRORS as error:
             raise chart_error(name, error) from error
     for name in sorted(set(plan.tables) | {name for kind, name in plan.referenced if kind == "table"}):
         query, columns, limit = table_settings(name, plan.tables, plan.queries)
@@ -1283,6 +1362,8 @@ def check(report: Path, overrides: dict) -> dict:
         inline_text(match, plan, results)
     for name in plan.stats:
         stats_html(name, plan, results)
+    for name in plan.charts:
+        headline_html(name, plan, results)
     return {"queries": len(plan.queries), "rows": sum(len(rows) for _, rows in results.rows.values()),
             "charts": len(plan.charts), "tables": len(plan.tables), "references": len(plan.found),
             "values": len(plan.inline)}

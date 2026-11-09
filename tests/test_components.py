@@ -166,5 +166,35 @@ class ComponentTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "bar must be true or a positive maximum"):
             reporter.table_settings("teams", {"teams": {"columns": {"seats": {"bar": 0}}}}, {"teams": "SELECT 1"})
 
+    def test_charts_take_date_labels_highlight_value_labels_and_headline(self):
+        rows = [{"week": "2026-10-26", "users": 90}, {"week": "2026-11-02", "users": 131}]
+        settings = {"query": "q", "type": "bar", "x": "week:O", "y": "users", "x_format": "%-d %b",
+                    "highlight": "last", "labels": True, "headline": {"label": "This week", "value": "s.users"}}
+        spec = reporter.chart_spec(settings, ["week", "users"], rows)
+        self.assertEqual(spec["layer"][0]["encoding"]["x"]["axis"]["labelExpr"],
+                         'utcFormat(toDate(datum.value), "%-d %b")')
+        self.assertEqual(spec["layer"][0]["transform"][0]["calculate"],
+                         'datum["week"] === "2026-11-02" ? \'current\' : \'other\'')
+        self.assertEqual(spec["layer"][0]["encoding"]["color"]["scale"]["range"], "highlight")
+        self.assertEqual(spec["layer"][1]["encoding"]["color"]["scale"]["range"], "highlight_text")
+        self.assertEqual(spec["resolve"], {"scale": {"color": "independent"}})
+        self.assertNotIn("title", spec)
+        self.assertEqual(spec["config"]["range"]["highlight"][1], reporter.PALETTE[0])
+        with self.assertRaisesRegex(ValueError, "cannot be combined with series"):
+            reporter.chart_spec(settings | {"series": "week"}, ["week", "users"], rows)
+
+        self.config["queries"] |= {"weekly": "SELECT * FROM (VALUES ('2026-10-26', 90), ('2026-11-02', 131)) "
+                                             "AS t(week, users)",
+                                   "latest": "SELECT 131 AS users, 41 AS change"}
+        self.config["charts"] = {"users": {"query": "weekly", "type": "bar", "x": "week", "y": "users",
+                                           "highlight": "last", "labels": True,
+                                           "headline": {"label": "This week", "value": "latest.users",
+                                                        "delta": "latest.change", "format": ",d",
+                                                        "compare": "since 26 Oct"}}}
+        html = self.build("{{ chart:users }}\n")
+        self.assertIn('<figure><div class="chart-headline"><div class="stat-label">This week</div>'
+                      '<div class="headline-row"><span class="headline-value">131</span><div class="headline-delta">'
+                      '<span class="delta good">↑ 41</span><span class="compare">since 26 Oct</span></div>', html)
+
 if __name__ == "__main__":
     unittest.main()

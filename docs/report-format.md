@@ -132,6 +132,32 @@ series is nominal. The y axis defaults to `',.2~f'`: up to two decimals, without
 zeros. Use `y_format: '.1%'` for fractional rates or `',.2f'` for values already expressed as
 percentages.
 
+Four optional settings shape a built-in chart the way a report reads:
+
+```yaml
+charts:
+  weekly_yield:
+    query: weeks
+    type: bar
+    x: week:O
+    y: mean_yield:Q
+    x_format: '%-d %b'     # dates on the x axis as "2 Nov"
+    highlight: last        # colour one x value (or the last row's) against grey
+    labels: true           # write each value above its bar or point
+    label_format: .1%
+    headline:              # a number above the chart, shaped like a stats item
+      label: This week
+      value: summary.mean_yield
+      format: .1%
+      delta: summary.yield_change_pts
+      delta_format: "{:.1f} pts"
+      compare: vs. last week
+```
+
+`x_format` uses d3 time formats for dates (ISO dates on an ordinal axis are read as UTC, so
+labels never shift a day) and d3 number formats otherwise. `highlight` cannot be combined with
+`series`. A chart with a `headline` shows no title unless `title` is set.
+
 ### Vega-Lite charts
 
 For anything the built-in types cannot draw (layers, reference lines, facets, heatmaps,

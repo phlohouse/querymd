@@ -116,6 +116,14 @@
         "x_label": {"type": "string"},
         "y_label": {"type": "string"},
         "y_format": {"type": "string"},
+        "x_format": {"type": "string", "description": "Format for x labels; d3 time format for dates, such as '%-d %b'."},
+        "highlight": {
+          "type": ["string", "number", "boolean"],
+          "description": "An x value to colour against the rest, or 'last' for the last row's."
+        },
+        "labels": {"type": "boolean", "description": "Write each value above its bar or point."},
+        "label_format": {"type": "string", "description": "Format for value labels; defaults to y_format."},
+        "headline": {"$ref": "#/$defs/stat", "description": "A number above the chart, shaped like a stats item."},
         "y_lower": {"$ref": "#/$defs/field"},
         "y_upper": {"$ref": "#/$defs/field"},
         "vega_lite": {
