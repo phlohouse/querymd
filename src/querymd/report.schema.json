@@ -7,6 +7,28 @@
   "additionalProperties": false,
   "properties": {
     "title": {"type": "string", "description": "Report title; defaults to the Markdown file name."},
+    "eyebrow": {
+      "type": "string",
+      "description": "Small line above the first # heading, such as 'Weekly report · {{ param:week }}'. May hold inline references."
+    },
+    "tags": {
+      "type": "array",
+      "description": "Chips under the first # heading. A status adds a coloured dot. Text may hold inline references.",
+      "items": {
+        "anyOf": [
+          {"type": "string"},
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["text"],
+            "properties": {
+              "text": {"type": "string"},
+              "status": {"enum": ["good", "warn", "bad", "info"]}
+            }
+          }
+        ]
+      }
+    },
     "base_dir": {
       "type": "string",
       "minLength": 1,

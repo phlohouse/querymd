@@ -31,6 +31,9 @@ import altair as alt
 import duckdb
 import jsonschema
 from markdown_it import MarkdownIt
+from markdown_it.token import Token
+from mdit_py_plugins.attrs import attrs_plugin
+from mdit_py_plugins.container import container_plugin
 import vl_convert
 import yaml
 
@@ -622,6 +625,107 @@ def workings(sql: str, link: str) -> str:
             f'{link}</details>')
 
 
+# Classes authors may set with `[text]{.chip .good}`; anything else is a typo or not a style.
+SPAN_CLASSES = {"chip", "good", "warn", "bad", "info", "muted"}
+CALLOUT_KINDS = ("info", "good", "warn", "bad")
+CALLOUT_ICONS = {
+    "info": '<circle cx="8" cy="8" r="6.25"/><path d="M8 7.25v3.5M8 5.2v.05"/>',
+    "good": '<circle cx="8" cy="8" r="6.25"/><path d="m5.5 8.2 1.8 1.8 3.3-3.6"/>',
+    "warn": '<circle cx="8" cy="8" r="6.25"/><path d="M8 4.9v3.6M8 10.8v.05"/>',
+    "bad": '<circle cx="8" cy="8" r="6.25"/><path d="m5.9 5.9 4.2 4.2M10.1 5.9l-4.2 4.2"/>',
+}
+
+
+def callout_parts(info: str) -> tuple[str, str]:
+    """`callout warn At risk` → ("warn", "At risk"); the kind defaults to info."""
+    words = info.strip().split(None, 1)
+    rest = words[1] if len(words) > 1 else ""
+    first, _, title = rest.partition(" ")
+    return (first, title.strip()) if first in CALLOUT_KINDS else ("info", rest.strip())
+
+
+def render_container(renderer, tokens: list, index: int, options, env) -> str:
+    token = tokens[index]
+    name = token.type.removeprefix("container_").rsplit("_", 1)[0]
+    if token.nesting == -1:
+        return "</aside>\n" if name == "callout" else "</div>\n"
+    if name == "callout":
+        kind, title = callout_parts(token.info)
+        heading = ""
+        if title:
+            icon = (f'<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" '
+                    f'stroke-width="1.5" stroke-linecap="round" aria-hidden="true">{CALLOUT_ICONS[kind]}</svg>')
+            heading = f'<p class="callout-title">{icon}<span>{html.escape(title)}</span></p>'
+        return f'<aside class="callout {kind}">{heading}\n'
+    return f'<div class="{name}">\n'
+
+
+def checked_spans(state) -> None:
+    """Allow only the documented style classes on `[text]{...}` spans."""
+    for token in state.tokens:
+        for child in token.children or []:
+            if child.type != "span_open":
+                continue
+            classes = str(child.attrs.get("class", "")).split()
+            unknown = [name for name in classes if name not in SPAN_CLASSES]
+            if unknown or not classes:
+                raise ValueError(f"Unknown span style {' '.join('.' + name for name in unknown) or '{}'} in "
+                                 f"{token.content!r}; use {', '.join('.' + name for name in sorted(SPAN_CLASSES))}")
+
+
+def report_markdown() -> MarkdownIt:
+    """CommonMark with tables, `::: callout`/`cards`/`card` blocks and `[text]{.chip}` spans; raw HTML stays off."""
+    markdown = MarkdownIt("commonmark", {"html": False}).enable("table")
+    markdown.use(attrs_plugin, after=(), spans=True, allowed=("class",))
+    for name in ("callout", "cards", "card"):
+        markdown.use(container_plugin, name=name, render=render_container)
+    markdown.core.ruler.push("querymd_spans", checked_spans)
+    return markdown
+
+
+def header_texts(config: dict) -> list:
+    """The eyebrow and tag texts, which may hold inline references."""
+    texts = [config["eyebrow"]] if isinstance(config.get("eyebrow"), str) else []
+    for tag in config.get("tags", []) or []:
+        text = tag.get("text") if isinstance(tag, dict) else tag
+        if isinstance(text, str):
+            texts.append(text)
+    return texts
+
+
+def resolved_text(text: str, plan: "Plan", results: "Results") -> str:
+    return html.escape(INLINE.sub(lambda match: inline_text(match, plan, results), text))
+
+
+def decorate_header(tokens: list, plan: "Plan", results: "Results") -> list:
+    """Put the eyebrow above the first `#` heading, tags below it, and mark the next paragraph as the lead."""
+    config = plan.config
+    eyebrow = (f'<p class="eyebrow">{resolved_text(config["eyebrow"], plan, results)}</p>\n'
+               if config.get("eyebrow") else "")
+    chips = []
+    for tag in config.get("tags", []) or []:
+        text, status = (tag.get("text", ""), tag.get("status")) if isinstance(tag, dict) else (tag, None)
+        chips.append(f'<span class="chip{" " + status if status else ""}">{resolved_text(text, plan, results)}</span>')
+    tags = f'<p class="tags">{"".join(chips)}</p>\n' if chips else ""
+    block = Token("html_block", "", 0)
+    title = next((index for index, token in enumerate(tokens)
+                  if token.type == "heading_open" and token.tag == "h1"), None)
+    if title is None:
+        block.content = eyebrow + tags
+        return [block, *tokens] if block.content else tokens
+    close = next(index for index in range(title, len(tokens)) if tokens[index].type == "heading_close")
+    tokens = list(tokens)
+    if close + 1 < len(tokens) and tokens[close + 1].type == "paragraph_open":
+        lead = copy.copy(tokens[close + 1])
+        lead.attrs = dict(lead.attrs) | {"class": "lead"}
+        tokens[close + 1] = lead
+    after = Token("html_block", "", 0)
+    after.content = tags
+    block.content = eyebrow
+    return [*tokens[:title], *([block] if eyebrow else []), *tokens[title:close + 1],
+            *([after] if tags else []), *tokens[close + 1:]]
+
+
 def references(tokens: list) -> list:
     """Find `{{ chart:name }}` and `{{ table:name }}` paragraphs, leaving code literal."""
     found = []
@@ -636,6 +740,8 @@ def inline_references(tokens: list) -> list:
     """Find `{{ value:query.column }}` and `{{ param:name }}` in text, leaving code literal."""
     found = []
     for token in tokens:
+        if token.type == "container_callout_open":
+            found.extend(INLINE.finditer(token.info))
         if token.type != "inline":
             continue
         for child in token.children or []:
@@ -668,6 +774,9 @@ def substitute_inline(tokens: list, plan: "Plan", results: "Results") -> list:
     """Copies of the tokens with inline references replaced by their formatted values."""
     replaced = []
     for token in tokens:
+        if token.type == "container_callout_open" and INLINE.search(token.info):
+            token = copy.copy(token)
+            token.info = INLINE.sub(lambda match: inline_text(match, plan, results), token.info)
         if token.type == "inline" and token.children and any(
                 child.type == "text" and INLINE.search(child.content) for child in token.children):
             token = copy.copy(token)
@@ -739,10 +848,11 @@ def resolve(report: Path, overrides: dict) -> Plan:
         named(name)
         parameter_value(name, default, None)
         parameters[name] = parameter_value(name, overrides.get(name, default), default)
-    markdown = MarkdownIt("commonmark", {"html": False}).enable("table")
+    markdown = report_markdown()
     tokens = markdown.parse(body)
     plan = Plan(report, text, body, config, definitions, local, parameters, markdown, tokens,
-                references(tokens), inline_references(tokens))
+                references(tokens), inline_references(tokens) +
+                [match for text in header_texts(config) for match in INLINE.finditer(text)])
     for match in plan.inline:
         kind, name, column, _ = match.groups()
         if kind == "param" and name not in parameters:
@@ -906,6 +1016,7 @@ def render(plan: Plan, results: Results) -> str:
             tokens[neighbour] = copy.copy(tokens[neighbour])
             tokens[neighbour].hidden = True
         token.type, token.tag, token.content, token.children = "html_block", "", replacement, None
+    tokens = decorate_header(tokens, plan, results)
     rendered = plan.markdown.renderer.render(tokens, plan.markdown.options, {})
     provenance = record | {
         "generator": "querymd-v1", "snapshot": digest,

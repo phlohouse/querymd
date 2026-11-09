@@ -82,6 +82,38 @@ code { font-family: var(--mono); font-size: 12px; background: var(--tint); borde
 pre { overflow-x: auto; background: var(--tint); border: 1px solid var(--rule-soft); border-radius: 8px; padding: 12px 14px; }
 pre code { background: none; border: 0; padding: 0; }
 
+/* Report header: eyebrow, title, tags, lead */
+.eyebrow { font-size: 13px; color: var(--muted); margin: 0 0 10px; font-variant-numeric: tabular-nums; }
+.tags { display: flex; flex-wrap: wrap; gap: 6px; margin: -2px 0 22px; }
+h1 + .lead { margin-top: 18px; }
+
+/* Callouts */
+.callout {
+  border: 1px solid var(--rule); border-radius: var(--radius); padding: 16px 18px; margin: 20px 0 28px;
+  background: var(--paper); overflow: hidden;
+}
+.callout-title { display: flex; align-items: center; gap: 7px; font-size: 13.5px; font-weight: 550; margin: 0 0 8px; }
+.callout.info .callout-title { color: var(--info); }
+.callout.good .callout-title { color: var(--good); }
+.callout.warn .callout-title { color: var(--warn); }
+.callout.bad .callout-title { color: var(--bad); }
+.callout > p { color: var(--muted); }
+.callout > p strong:only-child, .callout > p > strong:first-child { display: block; color: var(--fg); font-size: 16px; font-weight: 600; margin-bottom: 4px; }
+.callout > :last-child { margin-bottom: 0; }
+/* A table inside a callout runs flush to its edges, like a list of the affected rows. */
+.callout .wide, .callout > table { margin: 14px -18px -16px; border: 0; border-top: 1px solid var(--rule); border-radius: 0; }
+.callout > table { width: calc(100% + 36px); }
+.callout details.workings { margin: 0; }
+.callout .wide + details.workings { margin: 16px 0 -6px; }
+
+/* Card grids */
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 12px; margin: 14px 0 28px; }
+.card { border: 1px solid var(--rule); border-radius: var(--radius); padding: 16px 18px; background: var(--paper); display: flex; flex-direction: column; }
+.card > h3, .card > h4 { font-size: 14.5px; font-weight: 600; letter-spacing: -.005em; margin: 0 0 8px; line-height: 1.35; }
+.card > p { font-size: 13.5px; line-height: 1.55; color: var(--muted); margin: 0 0 12px; }
+.card > p:last-child { margin: auto 0 0; padding-top: 4px; }
+.card > p:only-of-type:last-child { margin: 0; padding: 0; }
+
 /* Charts */
 figure {
   margin: 20px 0 6px; padding: 20px 20px 12px; border: 1px solid var(--rule);

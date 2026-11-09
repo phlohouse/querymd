@@ -1,0 +1,102 @@
+"""Report header (eyebrow, tags, lead) and text components (callouts, card grids, chips)."""
+
+import importlib.util
+from pathlib import Path
+import re
+import tempfile
+import unittest
+import warnings
+
+
+if any(importlib.util.find_spec(name) is None for name in ["querymd", "duckdb", "yaml"]):
+    raise unittest.SkipTest("Report dependencies are optional; run uv sync first")
+
+import yaml
+
+import querymd.render as reporter
+
+
+def content(page: Path) -> str:
+    return page.read_text(encoding="utf-8").split('<div class="content">')[1].split("<footer>")[0]
+
+
+class ComponentTest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.report = self.root / "report.md"
+        self.output = self.root / "report.html"
+        (self.root / "runs.csv").write_text("batch,yield\nB001,0.81\nB002,0.77\n", encoding="utf-8")
+        self.config = {
+            "title": "Yield review",
+            "parameters": {"week": "2026-11-02"},
+            "sources": {"runs": {"type": "csv", "path": "runs.csv"}},
+            "queries": {"summary": "SELECT count(*) AS batches, avg(yield) AS mean_yield FROM runs",
+                        "runs": "SELECT batch, yield FROM runs ORDER BY batch"},
+        }
+
+    def build(self, body: str) -> str:
+        self.report.write_text("```report\n" + yaml.safe_dump(self.config) + "```\n\n" + body, encoding="utf-8")
+        return content(reporter.build(self.report, self.output, {}))
+
+    def test_header_has_eyebrow_tags_and_lead(self):
+        self.config |= {"eyebrow": "Weekly report · {{ param:week }}",
+                        "tags": [{"text": "Stable", "status": "good"}, "{{ value:summary.batches }} batches",
+                                 {"text": "<b>raw</b>"}]}
+        html = self.build("Before the title.\n\n# Yields held.\n\nThe lead paragraph.\n\nA normal paragraph.\n")
+        self.assertIn('<p class="eyebrow">Weekly report · 2026-11-02</p>\n<h1>Yields held.</h1>', html)
+        self.assertIn('<p class="tags"><span class="chip good">Stable</span><span class="chip">2 batches</span>'
+                      '<span class="chip">&lt;b&gt;raw&lt;/b&gt;</span></p>', html)
+        self.assertIn('<p class="lead">The lead paragraph.</p>\n<p>A normal paragraph.</p>', html)
+        self.assertIn("<p>Before the title.</p>", html)
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            html = self.build("No title here.\n")
+        self.assertTrue(html.startswith('<p class="eyebrow">'))
+        self.assertNotIn('class="lead"', html)
+        # A parameter used only in the eyebrow counts as used.
+        self.assertFalse([item for item in caught if issubclass(item.category, reporter.UnusedDefinitionWarning)])
+
+        self.config["tags"] = [{"text": "Odd", "status": "purple"}]
+        with self.assertRaisesRegex(ValueError, "tags.0"):
+            self.build("# Title\n")
+        self.config["tags"] = ["{{ value:summary.missing }}"]
+        with self.assertRaisesRegex(ValueError, "query summary has no column missing"):
+            self.build("# Title\n")
+
+    def test_callouts_cards_and_chips(self):
+        html = self.build(
+            "::: callout warn At risk: {{ value:summary.batches }} batches\n"
+            "**Two batches fell below target**\n\nCheck the feed lot.\n\n{{ table:runs }}\n:::\n\n"
+            "::: callout\nPlain note.\n:::\n\n"
+            "::: callout good\nNo title.\n:::\n\n"
+            ":::: cards\n::: card\n#### First\n\nBody text.\n\n[Escalations 19 → 12]{.chip}\n:::\n"
+            "::: card\n#### Second\n\n[Below target]{.chip .warn} and [+4 pts]{.good}\n:::\n::::\n")
+        self.assertRegex(html, r'<aside class="callout warn"><p class="callout-title"><svg[^>]*>.*?</svg>'
+                               r'<span>At risk: 2 batches</span></p>')
+        self.assertIn("<strong>Two batches fell below target</strong>", html)
+        self.assertRegex(html, r'(?s)<aside class="callout warn">.*<table>.*</aside>')
+        self.assertIn('<aside class="callout info">\n<p>Plain note.</p>', html)
+        self.assertIn('<aside class="callout good">\n<p>No title.</p>', html)
+        self.assertRegex(html, r'(?s)<div class="cards">\s*<div class="card">\s*<h4>First</h4>')
+        self.assertIn('<span class="chip">Escalations 19 → 12</span>', html)
+        self.assertIn('<span class="chip warn">Below target</span> and <span class="good">+4 pts</span>', html)
+
+    def test_spans_allow_only_documented_styles(self):
+        for body, message in [("[x]{.god}", r"Unknown span style \.god"),
+                              ("[x]{onclick=steal}", "Unknown span style {}"),
+                              ("[x]{#anchor}", "Unknown span style {}")]:
+            with self.subTest(body=body), self.assertRaisesRegex(ValueError, message):
+                self.build(body + "\n")
+        html = self.build("Literal `[x]{.god}` in code, and a [link](https://example.com).\n\n"
+                          "[x]{onclick=alert(1)}\n")
+        self.assertIn("<p>[x]{onclick=alert(1)}</p>", html)
+        self.assertNotIn("onclick=", html.replace("{onclick=alert(1)}", ""))
+        self.assertIn("<code>[x]{.god}</code>", html)
+        self.assertNotRegex(html, re.escape('href="https://example.com"') + r"[^>]*class=")
+
+
+if __name__ == "__main__":
+    unittest.main()

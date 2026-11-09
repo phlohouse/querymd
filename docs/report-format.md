@@ -213,6 +213,59 @@ Markdown table, write the separator as `\|`. References inside code remain liter
 A parameter used only in the text counts as used, so it does not trigger an unused-parameter
 warning. `querymd check` resolves every inline reference.
 
+## Header and lead
+
+The first `#` heading is the report's headline; write it as the conclusion ("Yields held, one
+line needs attention.") rather than a topic. Two optional settings frame it:
+
+```yaml
+eyebrow: "Weekly report · {{ value:period.label }}"
+tags:
+  - {text: On target, status: good}
+  - "{{ value:summary.batches }} batches"
+```
+
+`eyebrow` is a small line above the headline. `tags` are chips below it; a `status` of `good`,
+`warn`, `bad` or `info` adds a coloured dot. Both may hold inline references. The first
+paragraph after the headline is styled as the lead, so make it the summary a reader would
+stop at.
+
+## Callouts, cards and chips
+
+A callout sets a finding apart. The first word after `callout` is its kind (`info`, `good`,
+`warn` or `bad`, defaulting to `info`) and the rest is its title, which may hold inline
+references. A bold first paragraph reads as the callout's heading, and a table inside runs
+flush to its edges:
+
+```markdown
+::: callout warn At risk
+**Line E has been below 70% for two weeks**
+
+Check the feed lot before next week's starts.
+
+{{ table:at_risk }}
+:::
+```
+
+Card grids lay short findings side by side; use four colons on the outer fence so the inner
+`:::` blocks nest:
+
+```markdown
+:::: cards
+::: card
+#### Line B recovered after the media change
+
+Mean yield rose to {{ value:recovered.now | .1% }}.
+
+[Deviations {{ value:recovered.deviations_before }} → {{ value:recovered.deviations_now }}]{.chip}
+:::
+::::
+```
+
+`[text]{.chip}` makes a chip anywhere in the text; add `.good`, `.warn`, `.bad` or `.info` for a
+status dot, or use `[+4 pts]{.good}` alone for a coloured pill. Only these classes and `.muted`
+are allowed: anything else stops the build, and no other attributes are accepted.
+
 ## Composition
 
 Place `{{ chart:name }}` or `{{ table:name }}` on a separate paragraph in the Markdown
