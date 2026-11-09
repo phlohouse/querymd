@@ -12,6 +12,13 @@ From this folder:
 uv run querymd examples/measurements/report.md
 ```
 
+For a fuller report (a headline that states the finding, a KPI strip, cards, a highlighted
+chart, a table with bars and an at-risk callout, all on invented batch data):
+
+```bash
+uv run querymd examples/batch-review/report.md
+```
+
 Open `examples/measurements/report.html`. The example uses invented measurements.
 It uses only the included CSV and query library.
 
