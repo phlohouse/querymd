@@ -128,8 +128,9 @@ Set both bounds to null to omit an interval. The framework does not calculate un
 the query supplies bounds, and the report must explain the statistical method.
 Fields accept Vega-Lite shorthand suffixes `:N`, `:O`, `:Q`, and `:T` for nominal, ordinal,
 quantitative, and temporal values. Without suffixes, x is ordinal, y is quantitative, and
-series is nominal. Use `y_format: '.1%'` for fractional rates or `',.2f'` for values already
-expressed as percentages.
+series is nominal. The y axis defaults to `',.2~f'`: up to two decimals, without trailing
+zeros. Use `y_format: '.1%'` for fractional rates or `',.2f'` for values already expressed as
+percentages.
 
 ### Vega-Lite charts
 

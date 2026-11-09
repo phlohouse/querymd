@@ -61,7 +61,9 @@ GENERATOR = '<meta name="generator" content="querymd-v1">'
 GENERATOR_MARKERS = (GENERATOR, '<meta name="generator" content="markdown-report-v1">')
 COMPOSITE_CHART_KEYS = {"concat", "hconcat", "vconcat", "facet", "repeat"}
 # Interfere-inspired categorical colours stay consistent across light and dark charts.
-PALETTE = ["#0090ff", "#f76b15", "#30a46c", "#ab6400", "#d6409f", "#00a2c7", "#6e56cf", "#8d8d8d"]
+# Blue then charcoal, as in a highlighted-against-neutral chart; the rest stay distinct and calm.
+PALETTE = ["#2f6fde", "#4a4a4f", "#e0823d", "#3a9b67", "#8b6fe0", "#2aa3b5", "#d1609f", "#a3a3a8"]
+DARK_PALETTE = ["#6ea4ff", "#c9c9ce", "#f0a35b", "#4cc38a", "#a991f5", "#4fc3d4", "#ec85bd", "#7a7a80"]
 
 
 class UnusedDefinitionWarning(UserWarning):
@@ -360,24 +362,34 @@ def query_rows(connection: duckdb.DuckDBPyConnection, sql: str, parameters: dict
 
 
 def theme(*, dark: bool) -> dict:
-    """Shared chart typography, colours, and geometry."""
-    labels = "#b4b4b4" if dark else "#202020"
-    grid = "#3a3a3a" if dark else "#e8e8e8"
+    """Shared chart typography, colours, and geometry, matching the report's paper and type."""
+    ink = "#ededee" if dark else "#171717"
+    muted = "#a2a2a6" if dark else "#6b6b6b"
+    # Axis labels stay at 4.5:1 contrast or better against the chart background.
+    faint = "#8e8e94" if dark else "#737373"
+    grid = "#26262a" if dark else "#f0f0f1"
     return {
-        "background": "#1B1B1B" if dark else "white", "font": "Inter Variable", "padding": 12,
+        "background": "#161618" if dark else "#ffffff", "font": "Inter Variable", "padding": 4,
         "view": {"stroke": None},
-        "title": {"anchor": "start", "fontSize": 16, "fontWeight": 600, "color": "#eeeeee" if dark else "#202020",
-                  "subtitleFontSize": 12, "subtitleColor": "#b4b4b4" if dark else "#646464", "offset": 14},
-        "axis": {"labelColor": labels, "labelFontSize": 11, "titleColor": "#b4b4b4" if dark else "#646464",
-                 "titleFontSize": 11, "titleFontWeight": 400, "gridColor": grid,
-                 "domain": False, "tickColor": "#646464" if dark else "#e8e8e8", "labelPadding": 6},
-        "legend": {"orient": "top", "title": None, "labelFontSize": 11, "labelColor": labels},
-        "header": {"labelColor": labels, "titleColor": labels},
-        "range": {"category": PALETTE}, "line": {"strokeWidth": 2.5},
-        "point": {"filled": True, "size": 60}, "bar": {"cornerRadiusEnd": 3},
+        # A single series has no colour encoding; it takes the first palette colour here.
+        "mark": {"color": (DARK_PALETTE if dark else PALETTE)[0]},
+        "title": {"anchor": "start", "fontSize": 14, "fontWeight": 600, "color": ink, "offset": 16,
+                  "subtitleFontSize": 12, "subtitleColor": muted, "subtitlePadding": 4},
+        "axis": {"labelColor": faint, "labelFontSize": 11, "titleColor": muted, "titleFontSize": 11,
+                 "titleFontWeight": 400, "titlePadding": 10, "gridColor": grid, "domain": False,
+                 "ticks": False, "labelPadding": 8},
+        "axisX": {"grid": False},
+        "axisBand": {"grid": False},
+        "legend": {"orient": "top-right", "direction": "horizontal", "title": None, "labelFontSize": 11.5,
+                   "labelColor": muted, "symbolType": "square", "symbolSize": 70, "columnPadding": 14,
+                   "offset": 12},
+        "header": {"labelColor": muted, "titleColor": muted},
+        "range": {"category": DARK_PALETTE if dark else PALETTE}, "line": {"strokeWidth": 2},
+        "point": {"filled": True, "size": 42}, "bar": {"cornerRadiusEnd": 4},
+        "scale": {"bandPaddingInner": 0.38, "bandPaddingOuter": 0.22, "offsetBandPaddingInner": 0.12},
         # Vega's black default vanishes in dark mode.
-        "rule": {"color": labels}, "text": {"color": labels},
-        "style": {"errorbar": {"color": "#eeeeee" if dark else "#202020"}},
+        "rule": {"color": muted}, "text": {"color": muted, "fontSize": 11.5},
+        "style": {"errorbar": {"color": ink}},
     }
 
 
@@ -468,17 +480,16 @@ def chart_body(settings: dict, columns: list, rows: list) -> dict:
         "x": alt.X(field=x, type=xt, title=settings.get("x_label", x),
                    axis=alt.Axis(labelAngle=0, labelOverlap=True)),
         "y": alt.Y(field=y, type=yt, title=settings.get("y_label", y),
-                   axis=alt.Axis(format=settings.get("y_format", ",.2f"))),
+                   axis=alt.Axis(format=settings.get("y_format", ",.2~f"))),
         "tooltip": tooltip,
     }
     if "series" in settings:
         series, st = field(settings["series"], "nominal")
         domain = sorted({row[series] for row in rows if row[series] is not None}, key=str)
-        encoding["color"] = alt.Color(field=series, type=st, scale=alt.Scale(domain=domain, range=PALETTE))
+        encoding["color"] = alt.Color(field=series, type=st, scale=alt.Scale(domain=domain))
         if kind == "bar" and series != x:
             encoding["xOffset"] = alt.XOffset(field=series, type=st)
-    else:
-        encoding["color"] = alt.value(PALETTE[0])
+
     chart = chart.encode(**encoding)
     if "y_lower" in settings or "y_upper" in settings:
         if "y_lower" not in settings or "y_upper" not in settings or yt != "quantitative":
@@ -841,6 +852,7 @@ def render(plan: Plan, results: Results) -> str:
     """Assemble the standalone HTML page."""
     renderer = renderer_digest()
     record, digest = snapshot(plan, results)
+    built = built_at()
     # Each CSV is embedded once, in the footer; "Query and data" links trigger that download.
     csv_files = {name: download(f"{name}.csv", "text/csv", csv_bytes(*result), f"{name}.csv", f"data-{name}")
                  for name, result in results.rows.items()}
@@ -897,7 +909,7 @@ def render(plan: Plan, results: Results) -> str:
     rendered = plan.markdown.renderer.render(tokens, plan.markdown.options, {})
     provenance = record | {
         "generator": "querymd-v1", "snapshot": digest,
-        "built_at": built_at(),
+        "built_at": built,
         "report_sha256": hashlib.sha256(plan.text.encode()).hexdigest(),
         "renderer_sha256": renderer["sha256"],
         "renderer_files": renderer["files"],
@@ -917,7 +929,7 @@ def render(plan: Plan, results: Results) -> str:
         css = css.replace(f'url("fonts/{font.name}")', f'url("data:font/woff2;base64,{encoded}")')
     licenses = " · ".join(download(path.name, "text/plain", path.read_bytes(), path.stem)
                           for path in sorted((ASSETS / "fonts").glob("*-OFL.txt")))
-    data_links = " · ".join(csv_files.values())
+    data_links = "".join(csv_files.values())
     script = (ASSETS / "report.js").read_text(encoding="utf-8")
 
     def embedded(value: object) -> str:
@@ -933,12 +945,22 @@ def render(plan: Plan, results: Results) -> str:
             vega_script = f'<script src="data:text/javascript;base64,{encoded}"></script>'
         else:
             vega_script = f"<script>{bundle}</script>"
+    updated = datetime.fromisoformat(built)
+    topbar = ('<header class="topbar"><div class="crumbs">'
+              '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" '
+              'aria-hidden="true"><path d="M4 1.5h5.5L13 5v9.5H4z"/><path d="M9 1.5V5.5h4"/></svg>'
+              f'<span>{title}</span></div><div class="meta">'
+              f'<span class="updated">Updated {updated.day} {updated:%b %Y}</span>'
+              '<details class="menu"><summary>Data</summary><div class="menu-panel">'
+              f'<div class="menu-label">Query results</div>{data_links}<hr>'
+              f'<div class="menu-label">Provenance</div>{provenance_link}{definition_link}{resolved_link}'
+              '</div></details></div></header>')
     return (f'<!doctype html><html lang="en"><head><meta charset="utf-8">'
             f'<meta name="viewport" content="width=device-width,initial-scale=1">'
-            f'{GENERATOR}<title>{title}</title><style>{css}</style></head><body><main>'
-            f'{rendered}<footer>Snapshot <code>{digest[:12]}</code> · '
-            f'{provenance_link} · {definition_link} · {resolved_link}'
-            f'<details><summary>Data and font licenses</summary>{data_links}<p>{licenses}</p></details>'
+            f'{GENERATOR}<title>{title}</title><style>{css}</style></head><body><main class="paper">'
+            f'{topbar}<div class="content">{rendered}</div>'
+            f'<footer>Snapshot <code>{digest[:12]}</code> · built {updated:%Y-%m-%d %H:%M} UTC'
+            f'<details><summary>Font licenses</summary><p>{licenses}</p></details>'
             '</footer></main>'
             f'<script type="application/json" id="chart-specs">{embedded(specs)}</script>'
             f'<script type="application/json" id="chart-data">{embedded(datasets)}</script>'

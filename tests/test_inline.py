@@ -18,7 +18,7 @@ import querymd.render as reporter
 
 def prose(page: Path) -> str:
     """The rendered report body, without tags."""
-    body = page.read_text(encoding="utf-8").split("<main>")[1].split("<footer>")[0]
+    body = page.read_text(encoding="utf-8").split('<div class="content">')[1].split("<footer>")[0]
     return re.sub(r"<[^>]+>", " ", body)
 
 

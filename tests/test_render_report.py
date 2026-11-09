@@ -78,8 +78,8 @@ class ReportTest(unittest.TestCase):
         dark = reporter.chart_spec(settings, list(rows[0]), rows, dark=True)
         self.assertEqual(light["data"], dark["data"])
         self.assertEqual(light["encoding"]["y"], dark["encoding"]["y"])
-        self.assertEqual(light["config"]["background"], "white")
-        self.assertEqual(dark["config"]["background"], "#1B1B1B")
+        self.assertEqual(light["config"]["background"], "#ffffff")
+        self.assertEqual(dark["config"]["background"], "#161618")
         self.assertEqual(dark["encoding"]["color"]["scale"], light["encoding"]["color"]["scale"])
 
         def luminance(colour):
@@ -87,9 +87,12 @@ class ReportTest(unittest.TestCase):
             linear = [c / 12.92 if c <= .04045 else ((c + .055) / 1.055) ** 2.4 for c in channels]
             return sum(c * weight for c, weight in zip(linear, [.2126, .7152, .0722], strict=True))
 
-        background = luminance(dark["config"]["background"])
-        for colour in [dark["config"]["axis"]["labelColor"], dark["config"]["title"]["color"]]:
-            self.assertGreaterEqual((luminance(colour) + .05) / (background + .05), 4.5)
+        for spec in (light, dark):
+            background = luminance(spec["config"]["background"])
+            for colour in [spec["config"]["axis"]["labelColor"], spec["config"]["title"]["color"],
+                           spec["config"]["legend"]["labelColor"]]:
+                lighter, darker = sorted([luminance(colour), background], reverse=True)
+                self.assertGreaterEqual((lighter + .05) / (darker + .05), 4.5, colour)
 
     def test_explicit_error_bars_render_and_reject_invalid_bounds(self):
         import vl_convert
@@ -104,7 +107,7 @@ class ReportTest(unittest.TestCase):
                 spec = reporter.chart_spec(settings | {"type": kind}, list(rows[0]), rows, dark=dark)
                 self.assertIn("<svg", vl_convert.vegalite_to_svg(spec))
                 self.assertEqual(spec["config"]["style"]["errorbar"]["color"],
-                                 "#eeeeee" if dark else "#202020")
+                                 "#ededee" if dark else "#171717")
                 self.assertEqual(spec["layer"][1]["encoding"]["y2"]["field"], "upper")
                 if kind == "bar":
                     self.assertEqual(spec["layer"][0]["encoding"]["xOffset"],
@@ -140,7 +143,7 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(len(embedded(page, "chart-data")["channels"]["values"]), 2)
         self.assertEqual(content.count('download="channels.csv"'), 1)
         self.assertEqual(content.count('data-download="channels"'), 2)
-        self.assertEqual(content.split("</main>")[0].count("<svg"), 1)
+        self.assertEqual(content.split('<div class="content">')[1].split("<footer>")[0].count("<svg"), 1)
         self.assertEqual({path.name for path in self.root.iterdir()}, {"report.md", "events.csv", "report.html"})
         rows = list(csv.DictReader(io.StringIO(attachment(page, "channels.csv").decode())))
         self.assertEqual(rows[0]["error_pct"], "20.0")
@@ -373,8 +376,8 @@ class ReportTest(unittest.TestCase):
         rows = [dict(zip(columns, row, strict=True)) for row in values]
         light = reporter.chart_spec(self.config["charts"]["layered"], columns, rows)
         self.assertEqual(light["config"]["axis"]["labelFontSize"], 13)
-        self.assertEqual(light["config"]["axis"]["gridColor"], "#e8e8e8")
-        self.assertEqual(embedded(page, "chart-themes")["dark"]["background"], "#1B1B1B")
+        self.assertEqual(light["config"]["axis"]["gridColor"], "#f0f0f1")
+        self.assertEqual(embedded(page, "chart-themes")["dark"]["background"], "#161618")
 
         for bad, message in [({"data": {"url": "x.csv"}, "mark": "bar"}, "cannot declare data"),
                              ({"layer": [{"data": {"url": "https://example.com/x.csv"}, "mark": "bar"}]},
@@ -411,7 +414,7 @@ class ReportTest(unittest.TestCase):
         page = reporter.build(self.report, self.output, {})
         content = page.read_text(encoding="utf-8")
         self.assertIn('<img src="data:image/png;base64,', content)
-        self.assertNotIn("<svg", content.split("</main>")[0])
+        self.assertEqual(content.split('<div class="content">')[1].split("<footer>")[0].count("<svg"), 0)
         self.assertIn('href="data:text/csv;charset=utf-8,channel,responses', content)
         rows = list(csv.DictReader(io.StringIO(attachment(page, "channels.csv").decode())))
         self.assertEqual(len(rows), 5001)
