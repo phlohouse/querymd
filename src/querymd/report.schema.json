@@ -7,6 +7,28 @@
   "additionalProperties": false,
   "properties": {
     "title": {"type": "string", "description": "Report title; defaults to the Markdown file name."},
+    "eyebrow": {
+      "type": "string",
+      "description": "Small line above the first # heading, such as 'Weekly report · {{ param:week }}'. May hold inline references."
+    },
+    "tags": {
+      "type": "array",
+      "description": "Chips under the first # heading. A status adds a coloured dot. Text may hold inline references.",
+      "items": {
+        "anyOf": [
+          {"type": "string"},
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["text"],
+            "properties": {
+              "text": {"type": "string"},
+              "status": {"enum": ["good", "warn", "bad", "info"]}
+            }
+          }
+        ]
+      }
+    },
     "base_dir": {
       "type": "string",
       "minLength": 1,
@@ -42,6 +64,12 @@
       "type": "object",
       "propertyNames": {"$ref": "#/$defs/name"},
       "additionalProperties": {"$ref": "#/$defs/table"}
+    },
+    "stats": {
+      "type": "object",
+      "description": "KPI strips, shown with {{ stats:name }}.",
+      "propertyNames": {"$ref": "#/$defs/name"},
+      "additionalProperties": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/stat"}}
     },
     "evidence": {
       "type": "array",
@@ -88,12 +116,36 @@
         "x_label": {"type": "string"},
         "y_label": {"type": "string"},
         "y_format": {"type": "string"},
+        "x_format": {"type": "string", "description": "Format for x labels; d3 time format for dates, such as '%-d %b'."},
+        "highlight": {
+          "type": ["string", "number", "boolean"],
+          "description": "An x value to colour against the rest, or 'last' for the last row's."
+        },
+        "labels": {"type": "boolean", "description": "Write each value above its bar or point."},
+        "label_format": {"type": "string", "description": "Format for value labels; defaults to y_format."},
+        "headline": {"$ref": "#/$defs/stat", "description": "A number above the chart, shaped like a stats item."},
         "y_lower": {"$ref": "#/$defs/field"},
         "y_upper": {"$ref": "#/$defs/field"},
         "vega_lite": {
           "type": "object",
           "description": "A Vega-Lite spec without data; the chart's query supplies the rows."
         }
+      }
+    },
+    "reference": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*\\..+$", "description": "query.column"},
+    "stat": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["label", "value"],
+      "properties": {
+        "label": {"type": "string"},
+        "value": {"$ref": "#/$defs/reference", "description": "A column of a single-row query."},
+        "format": {"type": "string", "description": "Python format, or a template such as '{:,.0f} L'."},
+        "delta": {"$ref": "#/$defs/reference", "description": "The change, shown as a pill with an arrow."},
+        "delta_format": {"type": "string", "description": "Format for the change; defaults to format."},
+        "compare": {"type": "string", "description": "Text after the change, such as 'vs. last week'."},
+        "better": {"enum": ["higher", "lower", "neither"], "description": "Which direction is good; default higher."},
+        "trend": {"$ref": "#/$defs/reference", "description": "A column of a multi-row query, shown as mini bars."}
       }
     },
     "column": {
@@ -104,7 +156,14 @@
           "additionalProperties": false,
           "properties": {
             "label": {"type": "string"},
-            "format": {"type": "string"}
+            "format": {"type": "string"},
+            "bar": {
+              "anyOf": [{"type": "boolean"}, {"type": "number", "exclusiveMinimum": 0}],
+              "description": "Draw an inline bar: true scales to the largest value, a number is a fixed maximum."
+            },
+            "warn_below": {"type": "number", "description": "Highlight values below this."},
+            "warn_above": {"type": "number", "description": "Highlight values above this."},
+            "delta": {"enum": ["higher", "lower", "neither"], "description": "Show as a change pill; which direction is good."}
           }
         }
       ]

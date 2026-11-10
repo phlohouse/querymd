@@ -27,6 +27,8 @@ jobs:
       - name: Test
         run: uv run --no-sync python -m unittest discover -s tests -v
       - name: Check the example report
-        run: uv run --no-sync querymd check examples/measurements/report.md --strict
+        run: |
+          uv run --no-sync querymd check examples/measurements/report.md --strict
+          uv run --no-sync querymd check examples/batch-review/report.md --strict
       - name: Build the wheel
         run: uv build --wheel --out-dir dist

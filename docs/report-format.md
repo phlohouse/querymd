@@ -128,8 +128,35 @@ Set both bounds to null to omit an interval. The framework does not calculate un
 the query supplies bounds, and the report must explain the statistical method.
 Fields accept Vega-Lite shorthand suffixes `:N`, `:O`, `:Q`, and `:T` for nominal, ordinal,
 quantitative, and temporal values. Without suffixes, x is ordinal, y is quantitative, and
-series is nominal. Use `y_format: '.1%'` for fractional rates or `',.2f'` for values already
-expressed as percentages.
+series is nominal. The y axis defaults to `',.2~f'`: up to two decimals, without trailing
+zeros. Use `y_format: '.1%'` for fractional rates or `',.2f'` for values already expressed as
+percentages.
+
+Four optional settings shape a built-in chart the way a report reads:
+
+```yaml
+charts:
+  weekly_yield:
+    query: weeks
+    type: bar
+    x: week:O
+    y: mean_yield:Q
+    x_format: '%-d %b'     # dates on the x axis as "2 Nov"
+    highlight: last        # colour one x value (or the last row's) against grey
+    labels: true           # write each value above its bar or point
+    label_format: .1%
+    headline:              # a number above the chart, shaped like a stats item
+      label: This week
+      value: summary.mean_yield
+      format: .1%
+      delta: summary.yield_change_pts
+      delta_format: "{:.1f} pts"
+      compare: vs. last week
+```
+
+`x_format` uses d3 time formats for dates (ISO dates on an ordinal axis are read as UTC, so
+labels never shift a day) and d3 number formats otherwise. `highlight` cannot be combined with
+`series`. A chart with a `headline` shows no title unless `title` is set.
 
 ### Vega-Lite charts
 
@@ -177,6 +204,24 @@ tables:
       volume_l: ',.2f'
 ```
 
+A column can also draw an inline bar, flag values past a threshold, or show a change as a
+coloured pill:
+
+```yaml
+tables:
+  lines:
+    columns:
+      mean_yield: {label: Mean yield, format: .1%, bar: 1, warn_below: 0.7}
+      change_pts: {label: vs. last week, format: "{:+.1f} pts", delta: higher}
+      seats: {bar: true, warn_above: 30}
+```
+
+`bar: true` scales bars to the largest value shown; a number such as `bar: 1` is a fixed
+maximum, which suits rates. `warn_below` and `warn_above` colour the cell and its bar.
+`delta` shows the value as a pill, green when it moves the good way (`higher` or `lower`) and
+red when it doesn't; `neither` keeps it neutral. Negative numbers display with a true minus
+sign everywhere in the report; downloads keep the raw values.
+
 Set `limit` to show only the first rows of a long result; a note under the table gives the
 total, and the CSV download keeps every row:
 
@@ -211,6 +256,85 @@ Markdown table, write the separator as `\|`. References inside code remain liter
 
 A parameter used only in the text counts as used, so it does not trigger an unused-parameter
 warning. `querymd check` resolves every inline reference.
+
+## Header and lead
+
+The first `#` heading is the report's headline; write it as the conclusion ("Yields held, one
+line needs attention.") rather than a topic. Two optional settings frame it:
+
+```yaml
+eyebrow: "Weekly report · {{ value:period.label }}"
+tags:
+  - {text: On target, status: good}
+  - "{{ value:summary.batches }} batches"
+```
+
+`eyebrow` is a small line above the headline. `tags` are chips below it; a `status` of `good`,
+`warn`, `bad` or `info` adds a coloured dot. Both may hold inline references. The first
+paragraph after the headline is styled as the lead, so make it the summary a reader would
+stop at.
+
+## KPI strips
+
+A `stats` definition is a strip of headline numbers, shown with `{{ stats:name }}`:
+
+```yaml
+stats:
+  headline:
+    - label: Mean yield
+      value: summary.mean_yield        # a column of a single-row query
+      format: .1%
+      delta: summary.yield_change_pts  # optional: the change, as a pill
+      delta_format: "{:.1f} pts"
+      compare: vs. last week
+      better: higher                   # higher (default), lower, or neither
+      trend: weeks.mean_yield          # optional: a column of a multi-row query, as mini bars
+```
+
+The delta pill shows an arrow for the direction and the size of the change, green when the
+change goes the `better` way, red when it does not, and neutral for `neither`. A change of
+zero shows "No change". `trend` draws the last twelve values as bars, highlighting the latest.
+`label` and `compare` may hold inline references. Stats defined in the report but never shown
+warn like unused charts.
+
+Formats here and in tables may also be templates with literal text: `"{:.1f} pts"` or
+`"{:,.0f} L"`.
+
+## Callouts, cards and chips
+
+A callout sets a finding apart. The first word after `callout` is its kind (`info`, `good`,
+`warn` or `bad`, defaulting to `info`) and the rest is its title, which may hold inline
+references. A bold first paragraph reads as the callout's heading, and a table inside runs
+flush to its edges:
+
+```markdown
+::: callout warn At risk
+**Line E has been below 70% for two weeks**
+
+Check the feed lot before next week's starts.
+
+{{ table:at_risk }}
+:::
+```
+
+Card grids lay short findings side by side; use four colons on the outer fence so the inner
+`:::` blocks nest:
+
+```markdown
+:::: cards
+::: card
+#### Line B recovered after the media change
+
+Mean yield rose to {{ value:recovered.now | .1% }}.
+
+[Deviations {{ value:recovered.deviations_before }} → {{ value:recovered.deviations_now }}]{.chip}
+:::
+::::
+```
+
+`[text]{.chip}` makes a chip anywhere in the text; add `.good`, `.warn`, `.bad` or `.info` for a
+status dot, or use `[+4 pts]{.good}` alone for a coloured pill. Only these classes and `.muted`
+are allowed: anything else stops the build, and no other attributes are accepted.
 
 ## Composition
 

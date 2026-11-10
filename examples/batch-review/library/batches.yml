@@ -1,0 +1,133 @@
+# yaml-language-server: $schema=../../../src/querymd/report.schema.json
+# Weekly batch review: queries, charts and tables over the `batches` source.
+# Every number in the report text comes from one of these queries.
+queries:
+  weeks: |
+    SELECT week,
+           count(*) AS batches,
+           avg(yield) AS mean_yield,
+           sum(deviations) AS deviations,
+           avg(CASE WHEN released THEN 1 ELSE 0 END) AS released
+    FROM batches
+    WHERE week <= $week
+    GROUP BY week
+    ORDER BY week
+
+  period: |
+    SELECT strftime($week, '%-d %b') || ' – ' || strftime($week + 6, '%-d %b %Y') AS label
+
+  summary: |
+    WITH weeks AS (
+      SELECT week, count(*) AS batches, avg(yield) AS mean_yield, sum(deviations) AS deviations,
+             avg(CASE WHEN released THEN 1 ELSE 0 END) AS released, count(DISTINCT line) AS lines
+      FROM batches GROUP BY week
+    )
+    SELECT this.batches, this.lines, this.mean_yield, this.deviations, this.released,
+           this.batches - last.batches AS batch_change,
+           100 * (this.mean_yield - last.mean_yield) AS yield_change_pts,
+           this.deviations - last.deviations AS deviation_change,
+           100 * (this.released - last.released) AS released_change_pts,
+           (SELECT count(*) FROM batches WHERE week = $week AND yield >= $target) AS on_target
+    FROM weeks AS this JOIN weeks AS last ON last.week = this.week - INTERVAL 7 DAY
+    WHERE this.week = $week
+
+  lines: |
+    SELECT line,
+           count(*) FILTER (WHERE week = $week) AS batches,
+           avg(yield) FILTER (WHERE week = $week) AS mean_yield,
+           100 * (avg(yield) FILTER (WHERE week = $week)
+                  - avg(yield) FILTER (WHERE week = $week - INTERVAL 7 DAY)) AS change_pts,
+           sum(deviations) FILTER (WHERE week = $week) AS deviations
+    FROM batches
+    GROUP BY line
+    ORDER BY mean_yield DESC
+
+  yield_range: |
+    WITH weeks AS (SELECT week, avg(yield) AS mean_yield FROM batches WHERE week <= $week GROUP BY week)
+    SELECT min(mean_yield) AS low, max(mean_yield) AS high, count(*) AS weeks FROM weeks
+
+  without_at_risk: |
+    SELECT avg(yield) FILTER (WHERE week = $week) AS this_week,
+           avg(yield) FILTER (WHERE week = $week - INTERVAL 7 DAY) AS last_week
+    FROM batches WHERE line <> 'Line E'
+
+  recovered: |
+    SELECT avg(yield) FILTER (WHERE week = $week) AS now,
+           avg(yield) FILTER (WHERE week BETWEEN $week - INTERVAL 35 DAY AND $week - INTERVAL 21 DAY) AS before,
+           sum(deviations) FILTER (WHERE week = $week) AS deviations_now,
+           sum(deviations) FILTER (WHERE week BETWEEN $week - INTERVAL 35 DAY AND $week - INTERVAL 21 DAY) AS deviations_before
+    FROM batches WHERE line = 'Line B'
+
+  at_risk: |
+    SELECT batch, started, yield, deviations
+    FROM batches
+    WHERE line = 'Line E' AND week >= $week - INTERVAL 7 DAY
+    ORDER BY started
+
+  at_risk_summary: |
+    SELECT count(*) AS batches, avg(yield) AS mean_yield, sum(deviations) AS deviations
+    FROM batches WHERE line = 'Line E' AND week >= $week - INTERVAL 7 DAY
+
+stats:
+  headline:
+    - label: Batches started
+      value: summary.batches
+      delta: summary.batch_change
+      compare: vs. last week
+      better: neither
+      trend: weeks.batches
+    - label: Mean yield
+      value: summary.mean_yield
+      format: .1%
+      delta: summary.yield_change_pts
+      delta_format: "{:.1f} pts"
+      compare: vs. last week
+      trend: weeks.mean_yield
+    - label: Deviations
+      value: summary.deviations
+      delta: summary.deviation_change
+      compare: vs. last week
+      better: lower
+      trend: weeks.deviations
+    - label: Released
+      value: summary.released
+      format: .0%
+      delta: summary.released_change_pts
+      delta_format: "{:.0f} pts"
+      compare: vs. last week
+
+charts:
+  weekly_yield:
+    query: weeks
+    type: bar
+    x: week:O
+    y: mean_yield:Q
+    x_label: Week starting
+    x_format: '%-d %b'
+    y_label: Mean yield
+    y_format: .0%
+    highlight: last
+    labels: true
+    label_format: .1%
+    headline:
+      label: This week
+      value: summary.mean_yield
+      format: .1%
+      delta: summary.yield_change_pts
+      delta_format: "{:.1f} pts"
+      compare: vs. last week
+
+tables:
+  lines:
+    columns:
+      line: {label: Line}
+      batches: {label: Batches, format: d}
+      mean_yield: {label: Mean yield, format: .1%, bar: 1, warn_below: 0.7}
+      change_pts: {label: vs. last week, format: "{:+.1f} pts", delta: higher}
+      deviations: {label: Deviations, format: d}
+  at_risk:
+    columns:
+      batch: {label: Batch}
+      started: {label: Started, format: '%a %-d %b'}
+      yield: {label: Yield, format: .1%, bar: 1, warn_below: 0.7}
+      deviations: {label: Deviations, format: d}
