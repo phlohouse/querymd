@@ -1625,6 +1625,13 @@ def check_main(arguments: list) -> None:
           f"{summary['tables']} tables, {summary['references']} references, {summary['values']} inline values")
 
 
+def package_version() -> str:
+    try:
+        return importlib.metadata.version("phlo-querymd")
+    except importlib.metadata.PackageNotFoundError:
+        return "unknown (not installed)"
+
+
 def main() -> None:
     arguments = sys.argv[1:]
     if arguments[:1] == ["check"]:
@@ -1636,6 +1643,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(
         description=__doc__,
         epilog="Also: `querymd check REPORT` validates without writing; `querymd schema` prints the JSON Schema.")
+    parser.add_argument("--version", action="version", version=f"%(prog)s {package_version()}")
     common_arguments(parser)
     parser.add_argument("-o", "--output", type=Path,
                         help="HTML output file; defaults to the report's name with an .html extension")

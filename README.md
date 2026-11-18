@@ -88,17 +88,23 @@ composition, and overrides. Python callers use `querymd.render.build(report, out
 
 ## Reference from another project
 
-This package is installable from a local path. A uv project can reference it with:
+QueryMD is published on PyPI as `phlo-querymd`. The import name and the command are still `querymd`:
+
+```bash
+uv add phlo-querymd
+uv run querymd path/to/report.md
+```
+
+To work against a local checkout instead, point uv at it:
 
 ```toml
 [project]
-dependencies = ["querymd"]
+dependencies = ["phlo-querymd"]
 
 [tool.uv.sources]
-querymd = { path = "../querymd", editable = true }
+phlo-querymd = { path = "../querymd", editable = true }
 ```
 
-Then `uv run querymd path/to/report.md` uses the local framework.
 The package contains the renderer and its assets. It contains no project data or query libraries.
 
 ## Validate locally
@@ -106,8 +112,10 @@ The package contains the renderer and its assets. It contains no project data or
 ```bash
 uv run ruff check src tests
 uv run python -m unittest discover -s tests -v
-uv build --wheel --out-dir /tmp/querymd-dist
+uv build --out-dir /tmp/querymd-dist
 ```
+
+Or use `make install`, `make test`, `make lint` and `make build`.
 
 Dependencies are declared in `pyproject.toml`. After installation, `uv run --offline`
 prevents package downloads. The default appearance uses locally bundled Inter Variable
@@ -117,3 +125,16 @@ backgrounds, labels, and grid lines follow the system colour scheme, including l
 PNG and SVG downloads are drawn in the browser and match the displayed theme.
 Each query's rows are stored once, however many charts use them. A light static SVG of each
 chart is the fallback without JavaScript and the version used for printing.
+
+## Releasing
+
+Versions come from git tags. To release from a clean `main`:
+
+```bash
+make release-check VERSION=0.1.0   # build locally at that version without tagging
+make release VERSION=0.1.0         # tag v0.1.0 and push it
+```
+
+Pushing the tag runs the publish workflow. It reruns CI, builds the sdist and wheel, uploads them to
+PyPI as `phlo-querymd` through trusted publishing (the `pypi` environment), and creates a GitHub
+release with the built files attached.

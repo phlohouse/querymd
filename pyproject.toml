@@ -1,13 +1,28 @@
 [build-system]
-requires = ["setuptools>=80"]
-build-backend = "setuptools.build_meta"
+requires = ["hatchling", "hatch-vcs"]
+build-backend = "hatchling.build"
 
 [project]
-name = "querymd"
-version = "0.1.0"
+name = "phlo-querymd"
+dynamic = ["version"]
 description = "Composable SQL and Markdown reports in one standalone HTML file"
 readme = "README.md"
 requires-python = ">=3.12"
+license = "MIT"
+authors = [{ name = "Phlo House" }]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Developers",
+  "Intended Audience :: Science/Research",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
+  "Programming Language :: SQL",
+  "Topic :: Scientific/Engineering :: Visualization",
+  "Topic :: Text Processing :: Markup :: Markdown",
+]
+keywords = ["markdown", "sql", "duckdb", "reports", "vega-lite"]
 dependencies = [
   "duckdb>=1.5,<2",
   "altair>=5.5,<7",
@@ -29,18 +44,24 @@ dev = ["ruff>=0.16", "pyiceberg[sql-sqlite]>=0.9", "pyarrow>=18"]
 querymd = "querymd.render:main"
 
 [project.urls]
+Homepage = "https://github.com/phlohouse/querymd"
 Repository = "https://github.com/phlohouse/querymd"
+Issues = "https://github.com/phlohouse/querymd/issues"
 
-[tool.setuptools]
-include-package-data = false
+[tool.hatch.build.targets.wheel]
+# The renderer's assets, fonts and JSON Schema ship inside the package directory.
+packages = ["src/querymd"]
 
-[tool.setuptools.packages.find]
-where = ["src"]
-include = ["querymd"]
-namespaces = false
+[tool.hatch.build.targets.sdist]
+include = ["src", "tests", "examples", "docs", "README.md"]
 
-[tool.setuptools.package-data]
-querymd = ["report.schema.json", "assets/*.css", "assets/*.js", "assets/fonts/*.woff2", "assets/fonts/*.ttf", "assets/fonts/*.txt", "assets/fonts/*.md"]
+[tool.hatch.version]
+source = "vcs"
+tag-pattern = "^v(?P<version>.+)$"
+fallback-version = "0.0.0"
+
+[tool.hatch.version.raw-options]
+version_scheme = "no-guess-dev"
 
 [tool.ruff]
 line-length = 120
