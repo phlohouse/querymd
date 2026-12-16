@@ -163,16 +163,72 @@ function renderCharts() {
 colourScheme.addEventListener("change", renderCharts);
 renderCharts();
 
-// Single views follow their container; composite charts are refitted when the page width changes.
+// Charts refit when the document width changes, from the window or the width handle.
 let resizeTimer;
 new ResizeObserver(() => {
   clearTimeout(resizeTimer);
   resizeTimer = setTimeout(() => {
+    // Single views follow their container on a window resize event; composite charts are refitted.
+    window.dispatchEvent(new Event("resize"));
     if (charts.some((chart) => chart.view && isComposite(specs[chart.name]) && chart.width !== chart.target.clientWidth)) {
       renderCharts();
     }
   }, 150);
-}).observe(document.body);
+}).observe(document.querySelector(".content"));
+
+// Drag the handle on the right edge to set the document width; double-click goes back to full width.
+const WIDTH_KEY = "querymd.documentWidth";
+const MIN_DOCUMENT_WIDTH = 480;
+const paper = document.querySelector(".paper");
+const content = document.querySelector(".content");
+
+function setDocumentWidth(width) {
+  const full = !width || width >= document.documentElement.clientWidth;
+  if (full) paper.style.removeProperty("--doc-width");
+  else paper.style.setProperty("--doc-width", `${Math.round(width)}px`);
+  try {
+    if (full) localStorage.removeItem(WIDTH_KEY);
+    else localStorage.setItem(WIDTH_KEY, String(Math.round(width)));
+  } catch {
+    // Storage can be blocked for local files; the width still applies to this view.
+  }
+}
+
+if (content) {
+  const handle = document.createElement("div");
+  handle.className = "width-handle";
+  handle.title = "Drag to change the document width; double-click for full width";
+  handle.setAttribute("role", "separator");
+  handle.setAttribute("aria-orientation", "vertical");
+  handle.innerHTML = '<span class="grip"></span>';
+  content.append(handle);
+  try {
+    setDocumentWidth(Number(localStorage.getItem(WIDTH_KEY)) || 0);
+  } catch {
+    // No stored width.
+  }
+  handle.addEventListener("pointerdown", (event) => {
+    event.preventDefault();
+    handle.setPointerCapture(event.pointerId);
+    handle.classList.add("dragging");
+    document.body.classList.add("resizing");
+  });
+  handle.addEventListener("pointermove", (event) => {
+    if (!handle.hasPointerCapture(event.pointerId)) return;
+    // The document stays centred, so its width is twice the pointer's distance from the centre.
+    const centre = document.documentElement.clientWidth / 2;
+    const handleInset = content.getBoundingClientRect().right - handle.getBoundingClientRect().left - 8;
+    setDocumentWidth(Math.max(MIN_DOCUMENT_WIDTH, 2 * (event.clientX - centre + handleInset)));
+  });
+  const stop = (event) => {
+    if (handle.hasPointerCapture(event.pointerId)) handle.releasePointerCapture(event.pointerId);
+    handle.classList.remove("dragging");
+    document.body.classList.remove("resizing");
+  };
+  handle.addEventListener("pointerup", stop);
+  handle.addEventListener("pointercancel", stop);
+  handle.addEventListener("dblclick", () => setDocumentWidth(0));
+}
 
 // "Query and data" links download the single embedded copy of each CSV, kept in the footer.
 document.addEventListener("click", (event) => {

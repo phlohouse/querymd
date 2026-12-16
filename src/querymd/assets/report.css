@@ -29,8 +29,22 @@ body {
   -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility;
 }
 
-/* The page: full window width; only running text keeps a readable line length. */
+/* The page fills the window; the reader can drag the edge handle to narrow it (--doc-width). */
 .paper { background: var(--paper); min-height: 100vh; }
+.content, footer { max-width: var(--doc-width, none); margin-inline: auto; }
+.content { position: relative; }
+.width-handle {
+  position: absolute; top: 0; bottom: 0; right: 10px; width: 16px; cursor: col-resize;
+  touch-action: none; display: flex; justify-content: center;
+}
+.width-handle::before { content: ""; position: absolute; top: 0; bottom: 0; left: 7px; width: 2px; border-radius: 1px; }
+.width-handle:hover::before, .width-handle.dragging::before { background: var(--accent); }
+.width-handle .grip {
+  position: sticky; top: calc(50vh - 20px); width: 6px; height: 40px; margin-top: 40px;
+  border-radius: 3px; background: var(--rule); border: 1px solid var(--paper);
+}
+.width-handle:hover .grip, .width-handle.dragging .grip { background: var(--accent); }
+body.resizing { cursor: col-resize; user-select: none; }
 .topbar {
   display: flex; align-items: center; justify-content: space-between; gap: 16px;
   padding: 12px 48px; border-bottom: 1px solid var(--rule); font-size: 13px; color: var(--muted);
@@ -63,9 +77,8 @@ h1 { font-size: 34px; font-weight: 700; letter-spacing: -.028em; margin: 0 0 16p
 h2 { font-size: 18px; font-weight: 650; letter-spacing: -.012em; margin: 48px 0 14px; }
 h3 { font-size: 15.5px; font-weight: 600; letter-spacing: -.008em; margin: 32px 0 10px; }
 h4 { font-size: 14.5px; font-weight: 600; margin: 0 0 8px; }
-.content > p, .content > ul, .content > ol, .content > blockquote { max-width: 70ch; }
 p { margin: 0 0 14px; }
-.lead { font-size: 16.5px; line-height: 1.6; color: var(--muted); max-width: 62ch; margin-bottom: 28px; }
+.lead { font-size: 16.5px; line-height: 1.6; color: var(--muted); margin-bottom: 28px; }
 a { color: var(--accent); text-underline-offset: 3px; text-decoration-thickness: 1px; }
 a:focus-visible, summary:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 4px; }
 strong { font-weight: 600; }
@@ -217,6 +230,8 @@ footer details summary { cursor: pointer; }
 }
 @media screen and (max-width: 720px) {
   .content { padding: 28px 18px 24px; }
+  .content, footer { max-width: none; }
+  .width-handle { display: none; }
   footer { padding: 14px 18px 20px; }
   .topbar { padding: 10px 14px; }
   .topbar .updated { display: none; }
@@ -232,6 +247,8 @@ footer details summary { cursor: pointer; }
   }
   html, body { background: white; }
   .paper { min-height: 0; }
+  .content, footer { max-width: none; }
+  .width-handle { display: none; }
   .topbar .menu, .interactive.vega-embed, figcaption, details.workings { display: none; }
   .topbar { padding: 0 0 10px; }
   .content { padding: 20px 0 0; }
