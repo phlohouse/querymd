@@ -5,8 +5,8 @@
   font-style: normal; font-weight: 100 900; font-display: swap;
 }
 @font-face {
-  font-family: "Departure Mono";
-  src: url("fonts/DepartureMono.woff2") format("woff2");
+  font-family: "OpenMono";
+  src: url("fonts/OpenMono-Regular.woff2") format("woff2");
   font-style: normal; font-weight: 400; font-display: swap;
 }
 :root {
@@ -19,7 +19,7 @@
   --chart-bg: #ffffff;
   --radius: 12px;
   --body: "Inter Variable", system-ui, -apple-system, sans-serif;
-  --mono: "Departure Mono", ui-monospace, monospace;
+  --mono: "OpenMono", ui-monospace, monospace;
 }
 * { box-sizing: border-box; }
 html { background: var(--paper); }
@@ -31,7 +31,7 @@ body {
 
 /* The page fills the window; the reader can drag the edge handle to narrow it (--doc-width). */
 .paper { background: var(--paper); min-height: 100vh; }
-.content, footer { max-width: var(--doc-width, none); margin-inline: auto; }
+.content { max-width: var(--doc-width, none); margin-inline: auto; }
 .content { position: relative; }
 .width-handle {
   position: absolute; top: 0; bottom: 0; right: 10px; width: 16px; cursor: col-resize;
@@ -209,14 +209,6 @@ td .delta { font-size: 12.5px; }
 span.good:not(.chip, .delta), span.bad:not(.chip, .delta), span.warn:not(.chip, .delta) { padding: 1px 6px; border-radius: 6px; font-weight: 550; }
 span.muted { color: var(--muted); }
 
-/* Footer */
-footer {
-  padding: 16px 48px 24px; border-top: 1px solid var(--rule); color: var(--faint);
-  font: 11px/1.7 var(--mono); overflow-wrap: anywhere;
-}
-footer a { color: var(--faint); }
-footer details summary { cursor: pointer; }
-
 @media (prefers-color-scheme: dark) {
   :root {
     --paper: #161618; --fg: #ededee; --muted: #a2a2a6; --faint: #6f6f74;
@@ -230,9 +222,8 @@ footer details summary { cursor: pointer; }
 }
 @media screen and (max-width: 720px) {
   .content { padding: 28px 18px 24px; }
-  .content, footer { max-width: none; }
+  .content { max-width: none; }
   .width-handle { display: none; }
-  footer { padding: 14px 18px 20px; }
   .topbar { padding: 10px 14px; }
   .topbar .updated { display: none; }
   h1 { font-size: 27px; }
@@ -247,12 +238,11 @@ footer details summary { cursor: pointer; }
   }
   html, body { background: white; }
   .paper { min-height: 0; }
-  .content, footer { max-width: none; }
+  .content { max-width: none; }
   .width-handle { display: none; }
   .topbar .menu, .interactive.vega-embed, figcaption, details.workings { display: none; }
   .topbar { padding: 0 0 10px; }
   .content { padding: 20px 0 0; }
-  footer { padding: 12px 0 0; }
   .static { display: block; }
   figure, .wide, .notice, .callout, .card, .stats { break-inside: avoid; }
   h2, h3, h4 { break-after: avoid; }

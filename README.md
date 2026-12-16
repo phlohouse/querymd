@@ -119,7 +119,7 @@ Or use `make install`, `make test`, `make lint` and `make build`.
 
 Dependencies are declared in `pyproject.toml`. After installation, `uv run --offline`
 prevents package downloads. The default appearance uses locally bundled Inter Variable
-and Departure Mono fonts with their licenses. Vega renders the charts with an
+and OpenMono fonts (licenses in `src/querymd/assets/fonts`). Vega renders the charts with an
 Interfere-inspired categorical palette. The same series colours appear in light and dark modes;
 backgrounds, labels, and grid lines follow the system colour scheme, including live changes.
 PNG and SVG downloads are drawn in the browser and match the displayed theme.

@@ -1207,7 +1207,7 @@ def render(plan: Plan, results: Results) -> str:
     renderer = renderer_digest()
     record, digest = snapshot(plan, results)
     built = built_at()
-    # Each CSV is embedded once, in the footer; "Query and data" links trigger that download.
+    # Each CSV is embedded once, in the Data menu; "Query and data" links trigger that download.
     csv_files = {name: download(f"{name}.csv", "text/csv", csv_bytes(*result), f"{name}.csv", f"data-{name}")
                  for name, result in results.rows.items()}
     csv_links = {name: f'<a href="#data-{name}" data-download="{name}">Download {name}.csv</a>'
@@ -1285,8 +1285,6 @@ def render(plan: Plan, results: Results) -> str:
     for font in (ASSETS / "fonts").glob("*.woff2"):
         encoded = base64.b64encode(font.read_bytes()).decode("ascii")
         css = css.replace(f'url("fonts/{font.name}")', f'url("data:font/woff2;base64,{encoded}")')
-    licenses = " · ".join(download(path.name, "text/plain", path.read_bytes(), path.stem)
-                          for path in sorted((ASSETS / "fonts").glob("*-OFL.txt")))
     data_links = "".join(csv_files.values())
     script = (ASSETS / "report.js").read_text(encoding="utf-8")
 
@@ -1315,11 +1313,9 @@ def render(plan: Plan, results: Results) -> str:
               '</div></details></div></header>')
     return (f'<!doctype html><html lang="en"><head><meta charset="utf-8">'
             f'<meta name="viewport" content="width=device-width,initial-scale=1">'
-            f'{GENERATOR}<title>{title}</title><style>{css}</style></head><body><main class="paper">'
-            f'{topbar}<div class="content">{rendered}</div>'
-            f'<footer>Snapshot <code>{digest[:12]}</code> · built {updated:%Y-%m-%d %H:%M} UTC'
-            f'<details><summary>Font licenses</summary><p>{licenses}</p></details>'
-            '</footer></main>'
+            f'{GENERATOR}<meta name="querymd-snapshot" content="{digest[:12]}">'
+            f'<title>{title}</title><style>{css}</style></head><body><main class="paper">'
+            f'{topbar}<div class="content">{rendered}</div></main>'
             f'<script type="application/json" id="chart-specs">{embedded(specs)}</script>'
             f'<script type="application/json" id="chart-data">{embedded(datasets)}</script>'
             '<script type="application/json" id="chart-themes">'
@@ -1512,7 +1508,7 @@ def pdf_bytes(html_path: Path, paper: str, timeout: float) -> bytes:
             browser.wait_for("Page.loadEventFired")
             details = browser.send("Runtime.evaluate", {
                 "expression": "document.fonts.ready.then(() => [document.title, "
-                              "document.querySelector('footer code')?.textContent || ''])",
+                              "document.querySelector('meta[name=querymd-snapshot]')?.content || ''])",
                 "awaitPromise": True, "returnByValue": True}, session=session)["result"]["value"]
             title, snapshot = (html.escape(part) for part in details)
             style = "width:100%;font:8px sans-serif;color:#646464;padding:0 0.6in;display:flex;"
