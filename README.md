@@ -128,13 +128,17 @@ chart is the fallback without JavaScript and the version used for printing.
 
 ## Releasing
 
-Versions come from git tags. To release from a clean `main`:
+Versions come from git tags. To release, put the new version in `RELEASE` and merge that change
+to `main`:
 
 ```bash
-make release-check VERSION=0.1.0   # build locally at that version without tagging
-make release VERSION=0.1.0         # tag v0.1.0 and push it
+make release-check VERSION=0.2.0   # optional: build locally at that version without tagging
+echo 0.2.0 > RELEASE               # then open a PR and merge it
 ```
 
-Pushing the tag runs the publish workflow. It reruns CI, builds the sdist and wheel, uploads them to
-PyPI as `phlo-querymd` through trusted publishing (the `pypi` environment), and creates a GitHub
-release with the built files attached.
+The release workflow tags the merge commit `v0.2.0` (it refuses a version that is not newer than
+the latest tag, and does nothing if the tag exists) and starts the publish workflow on that tag.
+Publishing reruns CI, builds the sdist and wheel, uploads them to PyPI as `phlo-querymd` through
+trusted publishing (the `pypi` environment), and creates a GitHub release with the built files
+attached. `make release VERSION=0.2.0` still tags and pushes from a local clone, which runs the
+same publish workflow.
