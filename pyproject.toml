@@ -24,7 +24,7 @@ classifiers = [
 ]
 keywords = ["markdown", "sql", "duckdb", "reports", "vega-lite"]
 dependencies = [
-  "duckdb>=1.5,<2",
+  "duckdb>=2,<3",
   "altair>=5.5,<7",
   "vl-convert-python>=1.9,<2",
   "PyYAML>=6.0,<7",
