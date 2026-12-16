@@ -65,6 +65,10 @@ GENERATOR = '<meta name="generator" content="querymd-v1">'
 # Reports written before the rename may still be replaced.
 GENERATOR_MARKERS = (GENERATOR, '<meta name="generator" content="markdown-report-v1">')
 COMPOSITE_CHART_KEYS = {"concat", "hconcat", "vconcat", "facet", "repeat"}
+# A unit spec with one of these encodings is a facet too: its width is per panel, not the whole chart.
+FACET_ENCODINGS = {"row", "column", "facet"}
+# Cells in a column with text longer than this wrap; every other cell stays on one line.
+WRAP_CELL_CHARACTERS = 40
 # Interfere-inspired categorical colours stay consistent across light and dark charts.
 # Blue then charcoal, as in a highlighted-against-neutral chart; the rest stay distinct and calm.
 PALETTE = ["#2f6fde", "#4a4a4f", "#e0823d", "#3a9b67", "#8b6fe0", "#2aa3b5", "#d1609f", "#a3a3a8"]
@@ -434,11 +438,18 @@ def vega_lite_spec(settings: dict, rows: list) -> dict:
         raise ValueError("vega_lite specs cannot declare data; the chart's query supplies it")
     check(spec, True)
     spec["data"] = {"values": rows}
-    if not COMPOSITE_CHART_KEYS & spec.keys():
+    if not is_composite(spec):
         spec.setdefault("width", 720)
         spec.setdefault("height", 300)
     spec.setdefault("$schema", f"https://vega.github.io/schema/vega-lite/v{VEGA_LITE.split('.')[0]}.json")
     return spec
+
+
+def is_composite(spec: dict) -> bool:
+    """Concats, facets and repeats, including a unit spec faceted by a row or column encoding."""
+    encoding = spec.get("encoding")
+    return bool(COMPOSITE_CHART_KEYS & spec.keys()) or (
+        isinstance(encoding, dict) and bool(FACET_ENCODINGS & encoding.keys()))
 
 
 def themed(spec: dict, *, dark: bool) -> dict:
@@ -668,6 +679,12 @@ def table_html(columns: list, rows: list, settings: dict | None = None, name: st
                and all(row[column] is None or (isinstance(row[column], (int, float))
                                                and not isinstance(row[column], bool)) for row in rows)}
 
+    texts = {column: [cell_text(row[column], settings.get(column, {}).get("format"),
+                                f"Table {name} column {column}") for row in rows] for column in columns}
+    # Long text wraps; identifiers, dates and numbers stay on one line and the table scrolls instead.
+    wrapping = {column for column in columns if column not in numeric
+                and any(len(text) > WRAP_CELL_CHARACTERS for text in texts[column])}
+
     def attributes(column: str) -> str:
         return " class='num'" if column in numeric else ""
 
@@ -680,11 +697,11 @@ def table_html(columns: list, rows: list, settings: dict | None = None, name: st
             values = [abs(row[column]) for row in rows if is_number(row[column])]
             scale[column] = options["bar"] if options["bar"] is not True else max(values, default=0) or 1
 
-    def cell(row: dict, column: str) -> str:
+    def cell(index: int, row: dict, column: str) -> str:
         options = settings.get(column, {})
         value = row[column]
-        text = html.escape(cell_text(value, options.get("format"), f"Table {name} column {column}"))
-        classes = ["num"] if column in numeric else []
+        text = html.escape(texts[column][index])
+        classes = ["num"] if column in numeric else ["wrap"] if column in wrapping else []
         if is_number(value) and (("warn_below" in options and value < options["warn_below"])
                                  or ("warn_above" in options and value > options["warn_above"])):
             classes.append("warn-cell")
@@ -701,7 +718,8 @@ def table_html(columns: list, rows: list, settings: dict | None = None, name: st
         attribute = f" class='{' '.join(classes)}'" if classes else ""
         return f"<td{attribute}>{text}</td>"
 
-    body = "".join("<tr>" + "".join(cell(row, column) for column in columns) + "</tr>" for row in rows)
+    body = "".join("<tr>" + "".join(cell(index, row, column) for column in columns) + "</tr>"
+                   for index, row in enumerate(rows))
     note = ""
     if len(rows) < total:
         note = (f'<p class="table-note">Showing the first {len(rows):,} of {total:,} rows. '
@@ -1189,7 +1207,7 @@ def render(plan: Plan, results: Results) -> str:
     renderer = renderer_digest()
     record, digest = snapshot(plan, results)
     built = built_at()
-    # Each CSV is embedded once, in the footer; "Query and data" links trigger that download.
+    # Each CSV is embedded once, in the Data menu; "Query and data" links trigger that download.
     csv_files = {name: download(f"{name}.csv", "text/csv", csv_bytes(*result), f"{name}.csv", f"data-{name}")
                  for name, result in results.rows.items()}
     csv_links = {name: f'<a href="#data-{name}" data-download="{name}">Download {name}.csv</a>'
@@ -1267,8 +1285,6 @@ def render(plan: Plan, results: Results) -> str:
     for font in (ASSETS / "fonts").glob("*.woff2"):
         encoded = base64.b64encode(font.read_bytes()).decode("ascii")
         css = css.replace(f'url("fonts/{font.name}")', f'url("data:font/woff2;base64,{encoded}")')
-    licenses = " · ".join(download(path.name, "text/plain", path.read_bytes(), path.stem)
-                          for path in sorted((ASSETS / "fonts").glob("*-OFL.txt")))
     data_links = "".join(csv_files.values())
     script = (ASSETS / "report.js").read_text(encoding="utf-8")
 
@@ -1297,11 +1313,9 @@ def render(plan: Plan, results: Results) -> str:
               '</div></details></div></header>')
     return (f'<!doctype html><html lang="en"><head><meta charset="utf-8">'
             f'<meta name="viewport" content="width=device-width,initial-scale=1">'
-            f'{GENERATOR}<title>{title}</title><style>{css}</style></head><body><main class="paper">'
-            f'{topbar}<div class="content">{rendered}</div>'
-            f'<footer>Snapshot <code>{digest[:12]}</code> · built {updated:%Y-%m-%d %H:%M} UTC'
-            f'<details><summary>Font licenses</summary><p>{licenses}</p></details>'
-            '</footer></main>'
+            f'{GENERATOR}<meta name="querymd-snapshot" content="{digest[:12]}">'
+            f'<title>{title}</title><style>{css}</style></head><body><main class="paper">'
+            f'{topbar}<div class="content">{rendered}</div></main>'
             f'<script type="application/json" id="chart-specs">{embedded(specs)}</script>'
             f'<script type="application/json" id="chart-data">{embedded(datasets)}</script>'
             '<script type="application/json" id="chart-themes">'
@@ -1494,7 +1508,7 @@ def pdf_bytes(html_path: Path, paper: str, timeout: float) -> bytes:
             browser.wait_for("Page.loadEventFired")
             details = browser.send("Runtime.evaluate", {
                 "expression": "document.fonts.ready.then(() => [document.title, "
-                              "document.querySelector('footer code')?.textContent || ''])",
+                              "document.querySelector('meta[name=querymd-snapshot]')?.content || ''])",
                 "awaitPromise": True, "returnByValue": True}, session=session)["result"]["value"]
             title, snapshot = (html.escape(part) for part in details)
             style = "width:100%;font:8px sans-serif;color:#646464;padding:0 0.6in;display:flex;"

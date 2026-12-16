@@ -17,7 +17,7 @@ import querymd.render as reporter
 
 
 def content(page: Path) -> str:
-    return page.read_text(encoding="utf-8").split('<div class="content">')[1].split("<footer>")[0]
+    return page.read_text(encoding="utf-8").split('<div class="content">')[1].split("</main>")[0]
 
 
 class ComponentTest(unittest.TestCase):

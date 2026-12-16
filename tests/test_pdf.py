@@ -59,7 +59,8 @@ class PdfTest(unittest.TestCase):
         self.assertTrue(data.startswith(b"%PDF"))
         self.assertIn(b"Skia/PDF", data)
         self.assertRegex(data, rb"/MediaBox \[0 0 595\.9\d* 841\.9\d*\]")
-        snapshot = re.search(r"Snapshot <code>([0-9a-f]{12})</code>", self.output.read_text(encoding="utf-8"))[1]
+        page = self.output.read_text(encoding="utf-8")
+        snapshot = re.search(r'<meta name="querymd-snapshot" content="([0-9a-f]{12})">', page)[1]
         text = pdf_text(pdf)
         if text is not None:
             self.assertIn("Mean yield 79.0%.", text)
