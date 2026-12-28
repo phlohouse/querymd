@@ -196,61 +196,47 @@ wheels = [
 
 [[package]]
 name = "duckdb"
-version = "1.5.5"
+version = "2.0.0"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/7d/19/e57151753576373c6696a12022648546cca6038e8833fda2908ee2342d9b/duckdb-1.5.5.tar.gz", hash = "sha256:72f33ee57ca7595b23957671a2cc7f7fe2be0ecc2d68f63abedcfcaa3a5c1238", size = 18066741, upload-time = "2026-07-22T10:55:17.819Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/c2/7c/dfdf5e9cebefd032f57f09b224993e861ecb55f61e36c709544b04b44f70/duckdb-2.0.0.tar.gz", hash = "sha256:09de511ef0dc76a5213e8d3d87a8b89bb4d3e8a6fe73a9f60dc001269946b44f", size = 16771077, upload-time = "2026-10-21T12:51:13.908Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/d6/40/2e05d324400fdaa5656c9f48d6298da421cb034d85e509fa0e6e325cf04b/duckdb-1.5.5-cp312-cp312-macosx_10_13_universal2.whl", hash = "sha256:d4dd65f8941a604b947e0b9b4b4f7165988e29a23ec0b69b4038520956d9933e", size = 32753858, upload-time = "2026-07-22T10:54:05.514Z" },
-    { url = "https://files.pythonhosted.org/packages/79/15/5ceb58ffb5bb8a62b3fd7abb39c41467cdf94850ece02e6d88664dfc75ce/duckdb-1.5.5-cp312-cp312-macosx_10_13_x86_64.whl", hash = "sha256:33db46679b071f108d57139493dee2d37e1f5efcf5c5c039c2969eed11a6c8a7", size = 17368293, upload-time = "2026-07-22T10:54:09.139Z" },
-    { url = "https://files.pythonhosted.org/packages/bf/5c/bf02da0b354fe83cca4f95a4fbf762181af466f7d551ab2a093f7698882a/duckdb-1.5.5-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:f0b88535a5d86fdd63dba6ea02ab68c003dfb9e4892b11256ef24c4da208baae", size = 15509131, upload-time = "2026-07-22T10:54:12.228Z" },
-    { url = "https://files.pythonhosted.org/packages/ea/a9/5f1f09da421d8e930e0b063d11c1b3f90363f40ede74438cd188afdd13a2/duckdb-1.5.5-cp312-cp312-manylinux_2_26_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:f316eae2323d9a851883fdf2dee91c1f9efe251ab33e14a2272f82a913422ed6", size = 19391959, upload-time = "2026-07-22T10:54:15.551Z" },
-    { url = "https://files.pythonhosted.org/packages/4f/98/6549769f158126fa64fd6c1ac2eb59a18282146c939867a3eb31b7c1db07/duckdb-1.5.5-cp312-cp312-manylinux_2_26_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:7a6d2d11859d82a936ebdcb30ce3d8a1cbb3e990bff05c12abb9b54c44fa7bd1", size = 21510909, upload-time = "2026-07-22T10:54:19.681Z" },
-    { url = "https://files.pythonhosted.org/packages/af/b7/5753b41d3124838f868f9f523362812d9fc45409e9e4dd70dcbb0a25826e/duckdb-1.5.5-cp312-cp312-win_amd64.whl", hash = "sha256:ddfbdb096c11d51ee22492397d342c90a82e62c5d09961477895934d0a25372f", size = 13168544, upload-time = "2026-07-22T10:54:22.789Z" },
-    { url = "https://files.pythonhosted.org/packages/5c/28/44b679c7d46245f8398feae7edac959d1b83d4eb143e25b3fce0630b78bd/duckdb-1.5.5-cp312-cp312-win_arm64.whl", hash = "sha256:2725d2b9ace3a4e75d72fc5a239f6a44b502c580edadb8fb2676db772c5f9282", size = 13988684, upload-time = "2026-07-22T10:54:26.003Z" },
-    { url = "https://files.pythonhosted.org/packages/47/37/4a38116e7700720fd152c666292214fd3abdf916496991296d8d1f66efbf/duckdb-1.5.5-cp313-cp313-macosx_10_13_universal2.whl", hash = "sha256:cd98829b67788609017e65c761bd42a5dd0f9129441bed8bda4d6881ccf819f0", size = 32754294, upload-time = "2026-07-22T10:54:29.822Z" },
-    { url = "https://files.pythonhosted.org/packages/66/42/7d392f1ba1eee0eaf4ab4c8c7a604bfe3536cd63f979cf5c98798664f807/duckdb-1.5.5-cp313-cp313-macosx_10_13_x86_64.whl", hash = "sha256:feead93c56679b79592d437c62975d39cb67adedffa7592c763baf8160ac7366", size = 17368211, upload-time = "2026-07-22T10:54:33.359Z" },
-    { url = "https://files.pythonhosted.org/packages/9f/a5/0a6f4fa60562faa615e55e15bd1953a2f2b17a8edd8105e5cda215e43457/duckdb-1.5.5-cp313-cp313-macosx_11_0_arm64.whl", hash = "sha256:49c963d9469373d7aba8d750d9ea565ab823e94166efed953f184dd9b169b98c", size = 15509136, upload-time = "2026-07-22T10:54:36.369Z" },
-    { url = "https://files.pythonhosted.org/packages/e4/cb/023c89f51978545b9fab318581bba0c457a58e7530d2d933e54ae7d8647c/duckdb-1.5.5-cp313-cp313-manylinux_2_26_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:a736217825461732b5442d05a220f3da2e23a0dae114efbf08c9bf171b53098a", size = 19392147, upload-time = "2026-07-22T10:54:39.551Z" },
-    { url = "https://files.pythonhosted.org/packages/3e/c5/41bef391fb8b23dbc133c9f2ba016e7a7a8124513d2cc1b430f1897d87e4/duckdb-1.5.5-cp313-cp313-manylinux_2_26_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:078e6a60dd8eedde5832f45422ca5c4a6b8c837aeabd8a56ca0b7d933f588053", size = 21511060, upload-time = "2026-07-22T10:54:42.788Z" },
-    { url = "https://files.pythonhosted.org/packages/07/9f/c44dfc1f924ac29b3252dc1b91393c01d009dbfe9f8ed33f10b986151bd1/duckdb-1.5.5-cp313-cp313-win_amd64.whl", hash = "sha256:6826504277dba513c0c5d71d828456c94d729c9d2482f94b2e289f90a9167e28", size = 13168028, upload-time = "2026-07-22T10:54:46.127Z" },
-    { url = "https://files.pythonhosted.org/packages/ca/88/591384b2cd59abddd6f5dc175e60374f9abae6064429f0c4402854c10f44/duckdb-1.5.5-cp313-cp313-win_arm64.whl", hash = "sha256:baa9c5702002fabb559ded2a39008f9f421fcbc7237d388b8213eff1e08858de", size = 13989955, upload-time = "2026-07-22T10:54:49.262Z" },
-    { url = "https://files.pythonhosted.org/packages/3e/56/12c65bfa2d2605b81981b264788891bcf11ec72227889554cead5d8d13b9/duckdb-1.5.5-cp314-cp314-macosx_10_15_universal2.whl", hash = "sha256:8e6413dd40facb7b8ab21bd844450cd8f549b29e138635be9cf090ef4d2049e2", size = 32761946, upload-time = "2026-07-22T10:54:53.412Z" },
-    { url = "https://files.pythonhosted.org/packages/b9/46/682ce155f17e0d2822d4f13ee3db9ca4b5b7c2da61b841b2629035e1f4bc/duckdb-1.5.5-cp314-cp314-macosx_10_15_x86_64.whl", hash = "sha256:64078acfd16541132ac6e191eb81b2845554444a0305cc1aa581ba107e514aa8", size = 17375069, upload-time = "2026-07-22T10:54:57.269Z" },
-    { url = "https://files.pythonhosted.org/packages/39/ce/a24bcbd3289c8f305a430759c5fc12242740b4af3e17f7593f3a34e333d2/duckdb-1.5.5-cp314-cp314-macosx_11_0_arm64.whl", hash = "sha256:8c11775cc99a447618d5f1840126db17f2652f3eae05529df4f81f40e2df7151", size = 15519791, upload-time = "2026-07-22T10:55:00.681Z" },
-    { url = "https://files.pythonhosted.org/packages/d9/76/3a01afbc615c1d418c0de58a6b68ac5ce2a8563232c0464bfbc2ce552398/duckdb-1.5.5-cp314-cp314-manylinux_2_26_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:77bbc1e6ba12e1e06f9020117bdf848627ecfdf36f907550e62e008e6109dece", size = 19398251, upload-time = "2026-07-22T10:55:04.168Z" },
-    { url = "https://files.pythonhosted.org/packages/a1/43/3a5e81d1728f4d234c79bfe385808ee7c04834f7c37a4b5c257459c25614/duckdb-1.5.5-cp314-cp314-manylinux_2_26_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:fbf0f2d48b43c6c304d00463b463c27ead6c4b01c3c1816b750f728decf71afe", size = 21513851, upload-time = "2026-07-22T10:55:07.864Z" },
-    { url = "https://files.pythonhosted.org/packages/91/41/fc7c829172c60ca22485251eab285f4f1a0d87b486a024c726f21471d86e/duckdb-1.5.5-cp314-cp314-win_amd64.whl", hash = "sha256:9dc826c4b50e64f6c4e4d07a3a9cb075ef70ba3899dc43ec5493dc3d7b04b353", size = 13691858, upload-time = "2026-07-22T10:55:11.181Z" },
-    { url = "https://files.pythonhosted.org/packages/e1/2c/95d9216b79e9273689d7ebce125a54503ed0c9bd7da931f0265888e99779/duckdb-1.5.5-cp314-cp314-win_arm64.whl", hash = "sha256:63e48d4b74b15aeacd688976432a7225163df8c226eddeb8536bba2d4d4ff433", size = 14470180, upload-time = "2026-07-22T10:55:14.445Z" },
+    { url = "https://files.pythonhosted.org/packages/41/28/1fb52f9ea10205a55a07c32e37cd4fd68fa9d1dc2520a12405ec9bb59cac/duckdb-2.0.0-cp312-abi3-macosx_10_15_universal2.whl", hash = "sha256:cb1cc30318397c3bcffa6b683196293698052588de3c1ba1e144ba0c72560ce9", size = 37003294, upload-time = "2026-10-21T12:50:56.489Z" },
+    { url = "https://files.pythonhosted.org/packages/07/5b/fbe92644709fb9162cc51753f92f892b1f333658079d1f11efaed43341d2/duckdb-2.0.0-cp312-abi3-macosx_10_15_x86_64.whl", hash = "sha256:46c7a299ff5f45be9068cfc0ceecb3fd574af9535de8cb6908ae8b52d2846cbd", size = 19689207, upload-time = "2026-10-21T12:50:59.331Z" },
+    { url = "https://files.pythonhosted.org/packages/8f/a3/4d23938223626980cdcf18fd6b0dbf040823b5cf15beabbf4ab7ee276631/duckdb-2.0.0-cp312-abi3-macosx_11_0_arm64.whl", hash = "sha256:b5d758b53751c930e09d371230241005ea5203c8edc65a1e1fafca83fcc906ef", size = 17597612, upload-time = "2026-10-21T12:51:01.818Z" },
+    { url = "https://files.pythonhosted.org/packages/92/4a/985fb9d93d7f9f8e82092ddfe05ec8c9a1d0df7bdb0f562a10ced30e3e8f/duckdb-2.0.0-cp312-abi3-manylinux_2_26_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:e38daf0acbad9de7ce892d402b68409519291ee16af3c2cba85ace3b085c7eaa", size = 21655920, upload-time = "2026-10-21T12:51:04.36Z" },
+    { url = "https://files.pythonhosted.org/packages/cc/33/01ad2535ee897db2bad70cbc800655167c53afd0b955eed84f0759c2f417/duckdb-2.0.0-cp312-abi3-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:ab51ec57d329d6f3df37c0287b55d71c3fc07bb54b61d1afed09104f953b1431", size = 24371005, upload-time = "2026-10-21T12:51:06.86Z" },
+    { url = "https://files.pythonhosted.org/packages/09/d3/9e8ca1242b98f04041bef09686ecfe098b41f820aa23240f63f360b64eaf/duckdb-2.0.0-cp312-abi3-win_amd64.whl", hash = "sha256:f61c96547ed432f54dae42a717fd88563eda55cb47549715fac9f61f770c205a", size = 15368860, upload-time = "2026-10-21T12:51:09.395Z" },
+    { url = "https://files.pythonhosted.org/packages/37/81/6ea5dc1050f86ec4dd038a2774766b42247ba6104e7785f13a0c600e2b33/duckdb-2.0.0-cp312-abi3-win_arm64.whl", hash = "sha256:c5e6708efaa8647e0914a16f1914354419e529a1925929950e7d610418e45873", size = 15726489, upload-time = "2026-10-21T12:51:11.643Z" },
 ]
 
 [[package]]
 name = "duckdb-extension-avro"
-version = "1.5.5"
+version = "2.0.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "duckdb" },
 ]
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/88/f5/aa4204278f8a4ba7835cdccbf63b350cb7a0a6ae9280ef45e3a76bbbbbd3/duckdb_extension_avro-1.5.5-py3-none-macosx_11_0_arm64.whl", hash = "sha256:78a1bfdae015b3561a9a00f2f8265bdf87602fae75058c6087b893c34fac4ac7", size = 2178233, upload-time = "2026-08-10T20:09:10.086Z" },
-    { url = "https://files.pythonhosted.org/packages/ea/71/ad3ede3869c9d32ec956591438022f35bfa8059363c1222dfba00193cccd/duckdb_extension_avro-1.5.5-py3-none-macosx_11_0_x86_64.whl", hash = "sha256:e514845752cd645f7bdf16e52a3e4c5147c4ef421cc1f7907075c70646c3d520", size = 2542485, upload-time = "2026-08-10T20:09:11.744Z" },
-    { url = "https://files.pythonhosted.org/packages/b5/6f/7860aa6836a5dd6bde96c63c338fedef866ac9b634da161bbad4b1d4693b/duckdb_extension_avro-1.5.5-py3-none-manylinux2014_aarch64.whl", hash = "sha256:a6419f1cd35f4758835e1837ff26afbb3ff4cc1b42c860713e5d3d83db3f00d2", size = 3523587, upload-time = "2026-08-10T20:09:13.459Z" },
-    { url = "https://files.pythonhosted.org/packages/90/f4/bd71b368d62b711430b896be748967c9bf1b14f67f4a49e4fef16d26b943/duckdb_extension_avro-1.5.5-py3-none-manylinux2014_x86_64.whl", hash = "sha256:9b7b37455a8e9ae498b0fa97404831c15c412aa5fd2c969c032e1d8231a43049", size = 3951266, upload-time = "2026-08-10T20:09:15.237Z" },
-    { url = "https://files.pythonhosted.org/packages/48/6d/f63812c090e70851210b485a5229ba23d0869c85b0c644d909cba22652b2/duckdb_extension_avro-1.5.5-py3-none-win_amd64.whl", hash = "sha256:5154f5d77ba764cc2a407f82cbc31d22729668581b84da4b63fc0d5df1d8ebc9", size = 7945726, upload-time = "2026-08-10T20:09:17.053Z" },
+    { url = "https://files.pythonhosted.org/packages/fa/c3/5655c78670c7de206dd696a2ac66cce6a502f7b6610eeeaffc02759a3fdb/duckdb_extension_avro-2.0.0-py3-none-macosx_11_0_arm64.whl", hash = "sha256:713071616dd1c1fd2bf20770ec844a51b4f28b3ad688b3be12aa2bc138927211", size = 6398375, upload-time = "2026-11-01T10:46:33.801Z" },
+    { url = "https://files.pythonhosted.org/packages/8e/08/0df27cbff5eef0bc8beefa889a2d64f031b933cc9386837b9789d280bec8/duckdb_extension_avro-2.0.0-py3-none-macosx_11_0_x86_64.whl", hash = "sha256:1f45b8634a00c280b1b5712c1b24c4f19c10411bf26253a28f54284e090d8e2c", size = 6738457, upload-time = "2026-11-01T10:46:35.896Z" },
+    { url = "https://files.pythonhosted.org/packages/7b/b7/d601a10d3d257d600aa316f9dd1e3dbb6919a943390265d110c8aeb918cd/duckdb_extension_avro-2.0.0-py3-none-manylinux2014_aarch64.whl", hash = "sha256:51933eda8c26233f121ed448028ec6a7044983a9e1edfa142073a6e1cfa209ff", size = 7631880, upload-time = "2026-11-01T10:46:38.65Z" },
+    { url = "https://files.pythonhosted.org/packages/fa/a6/e9edcdc60fd0ac93f8296ad56a968b0856fc9e73f72e2862d73c4203f550/duckdb_extension_avro-2.0.0-py3-none-manylinux2014_x86_64.whl", hash = "sha256:52855e32c4e374a1c7f79b7520f5c4401f8fb58d37715b095e5865476883dd48", size = 8613268, upload-time = "2026-11-01T10:46:40.827Z" },
+    { url = "https://files.pythonhosted.org/packages/25/ca/302da49254b774c250cd943897b78246e03e678ac91d921ec08d577b1f67/duckdb_extension_avro-2.0.0-py3-none-win_amd64.whl", hash = "sha256:93be14f45f030be9258e54b52c4438745a94f8d382626325123a7ba806c700c8", size = 14670875, upload-time = "2026-11-01T10:46:43.553Z" },
 ]
 
 [[package]]
 name = "duckdb-extension-iceberg"
-version = "1.5.5"
+version = "2.0.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "duckdb" },
 ]
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/d1/27/6bf2bf39537fd7f7658518003e07855cd70360cae367ca4751ec96c93c7b/duckdb_extension_iceberg-1.5.5-py3-none-macosx_11_0_arm64.whl", hash = "sha256:8d8ef361dfe75d9d158ba2639373b833e8e13e62e7fcb76be813e560b2a89938", size = 11388224, upload-time = "2026-08-10T20:08:25.51Z" },
-    { url = "https://files.pythonhosted.org/packages/b6/0b/865382b3d92c4913dd498962cfdcee31735870ecb84bce5ef452135e5d11/duckdb_extension_iceberg-1.5.5-py3-none-macosx_11_0_x86_64.whl", hash = "sha256:053347720290e2641cdbec50487e97546a32afb57424a9f6402abd5ab561c612", size = 12252119, upload-time = "2026-08-10T20:08:27.601Z" },
-    { url = "https://files.pythonhosted.org/packages/d3/b8/7409bf3780276845bc329195eaf58d633f5fc281682857d351ec629b6f64/duckdb_extension_iceberg-1.5.5-py3-none-manylinux2014_aarch64.whl", hash = "sha256:55693f9cb69641b175d17b02f3c2825971754f9c256740526b3abc2a2d8c4dd3", size = 16466703, upload-time = "2026-08-10T20:08:29.851Z" },
-    { url = "https://files.pythonhosted.org/packages/5e/4c/d82d2887aa1c45e76b84d1c5c9f5bd84c7fc6235ef3e61f582f5f81b0a44/duckdb_extension_iceberg-1.5.5-py3-none-manylinux2014_x86_64.whl", hash = "sha256:cb7d238d733dff8047771be11f75d21aa417152c992e26ed7688d0d334285bb4", size = 17914200, upload-time = "2026-08-10T20:08:32.089Z" },
-    { url = "https://files.pythonhosted.org/packages/04/f3/6e00d49655b0ac2feceefe5049a8b71d7cfa294d449319bb68273d21a542/duckdb_extension_iceberg-1.5.5-py3-none-win_amd64.whl", hash = "sha256:c3cbead9fe759b4a9180ea84460c4108026d570b67cb6f365ee1e5293801aba6", size = 9146482, upload-time = "2026-08-10T20:08:34.421Z" },
+    { url = "https://files.pythonhosted.org/packages/35/3e/ec62ae79d31412f4c2394704ad511c06db5aff06e0040a24b89a80a1c6f3/duckdb_extension_iceberg-2.0.0-py3-none-macosx_11_0_arm64.whl", hash = "sha256:59e0f659e5a463302dbc28b8c8c003a2fe7dc63de7f3925e516c0affcd336695", size = 12956197, upload-time = "2026-11-01T10:42:13.715Z" },
+    { url = "https://files.pythonhosted.org/packages/7d/8f/b46d5bb7c854b7f6645fd15ab5a93fc31077e14fefadf30b699ec9d9a208/duckdb_extension_iceberg-2.0.0-py3-none-macosx_11_0_x86_64.whl", hash = "sha256:98a32120bb11be1205b6bed82f394b30c272a783b54e356bd4482b27efe9f375", size = 14077394, upload-time = "2026-11-01T10:42:16.215Z" },
+    { url = "https://files.pythonhosted.org/packages/da/37/1f57054b8958f1d49cff0c0f63c13d6292ee734cc99c884fbf4d51f6a16e/duckdb_extension_iceberg-2.0.0-py3-none-manylinux2014_aarch64.whl", hash = "sha256:174e47c4f37335d339f0cc7bf7df8314268b6a9c0c08c37b67abb027fb38a412", size = 16137626, upload-time = "2026-11-01T10:42:18.546Z" },
+    { url = "https://files.pythonhosted.org/packages/69/e1/772727c5aba907fd553ea40ddae0357eceeec2518421d2fb8b82514a1e58/duckdb_extension_iceberg-2.0.0-py3-none-manylinux2014_x86_64.whl", hash = "sha256:b84cf62c4bfcbb9fc297fafd7622053b323ac089d562b067522edd83de56bbc8", size = 17852923, upload-time = "2026-11-01T10:42:21.237Z" },
+    { url = "https://files.pythonhosted.org/packages/a7/7a/6fe710262eff1f69cc22eef7b3db332a6a11a21782960d958755418d4c83/duckdb_extension_iceberg-2.0.0-py3-none-win_amd64.whl", hash = "sha256:84033ab197e29dc17615a37b454865b7bedecbd1cbf57b4a6f22993ca6db9e58", size = 15728489, upload-time = "2026-11-01T10:42:23.775Z" },
 ]
 
 [[package]]
@@ -634,9 +620,9 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "altair", specifier = ">=5.5,<7" },
-    { name = "duckdb", specifier = ">=1.5,<2" },
-    { name = "duckdb-extension-avro", marker = "extra == 'iceberg'", specifier = ">=1.5,<2" },
-    { name = "duckdb-extension-iceberg", marker = "extra == 'iceberg'", specifier = ">=1.5,<2" },
+    { name = "duckdb", specifier = ">=1.5,<3" },
+    { name = "duckdb-extension-avro", marker = "extra == 'iceberg'", specifier = ">=1.5,<3" },
+    { name = "duckdb-extension-iceberg", marker = "extra == 'iceberg'", specifier = ">=1.5,<3" },
     { name = "jsonschema", specifier = ">=4.18,<5" },
     { name = "markdown-it-py", specifier = ">=4.0,<5" },
     { name = "mdit-py-plugins", specifier = ">=0.5,<1" },

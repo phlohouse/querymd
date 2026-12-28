@@ -86,6 +86,35 @@ The **Resolved definition** download includes imported definitions with override
 The [report format reference](docs/report-format.md) describes sources, parameters, charts,
 composition, and overrides. Python callers use `querymd.render.build(report, output, overrides)`.
 
+## Run the queries somewhere else
+
+QueryMD loads a report's `sources` into DuckDB and runs the SQL there. A Python program can run
+the SQL itself instead, for example on a warehouse, and hand the rows to QueryMD. Such a report
+has no `sources`; its SQL names tables that already exist.
+
+```python
+from pathlib import Path
+
+import querymd
+
+
+class Warehouse:
+    def run(self, name, sql, parameters):
+        cursor = connection.execute(sql, parameters)
+        columns = [column[0] for column in cursor.description]
+        return querymd.Answer(columns, cursor.fetchall(), parameters=set(parameters))
+
+    def sources(self):
+        return {"warehouse": {"host": "db.example.com"}}  # recorded in the report's provenance
+
+
+page = querymd.compose(Path("weekly.md"), {"week": 7}, runner=Warehouse())
+```
+
+`compose` returns the HTML page and writes no file. Pass `text` to render a draft that isn't saved
+yet, and `root` to refuse `include` and `evidence` files outside a directory. `querymd.resolve`
+checks a report without running it, and returns its title, queries and parameters.
+
 ## Reference from another project
 
 QueryMD is published on PyPI as `phlo-querymd`. The import name and the command are still `querymd`:
