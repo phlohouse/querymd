@@ -9,6 +9,7 @@ description = "Composable SQL and Markdown reports in one standalone HTML file"
 readme = "README.md"
 requires-python = ">=3.12"
 license = "MIT"
+license-files = ["LICENSE"]
 authors = [{ name = "Phlo House" }]
 classifiers = [
   "Development Status :: 3 - Alpha",
@@ -24,7 +25,7 @@ classifiers = [
 ]
 keywords = ["markdown", "sql", "duckdb", "reports", "vega-lite"]
 dependencies = [
-  "duckdb>=1.5,<2",
+  "duckdb>=1.5,<3",
   "altair>=5.5,<7",
   "vl-convert-python>=1.9,<2",
   "PyYAML>=6.0,<7",
@@ -35,7 +36,7 @@ dependencies = [
 
 [project.optional-dependencies]
 # Iceberg sources load DuckDB's iceberg extension from these packages, so builds need no network.
-iceberg = ["duckdb-extension-iceberg>=1.5,<2", "duckdb-extension-avro>=1.5,<2"]
+iceberg = ["duckdb-extension-iceberg>=1.5,<3", "duckdb-extension-avro>=1.5,<3"]
 
 [dependency-groups]
 dev = ["ruff>=0.16", "pyiceberg[sql-sqlite]>=0.9", "pyarrow>=18"]
@@ -53,7 +54,7 @@ Issues = "https://github.com/phlohouse/querymd/issues"
 packages = ["src/querymd"]
 
 [tool.hatch.build.targets.sdist]
-include = ["src", "tests", "examples", "docs", "README.md"]
+include = ["src", "tests", "examples", "docs", "README.md", "LICENSE"]
 
 [tool.hatch.version]
 source = "vcs"

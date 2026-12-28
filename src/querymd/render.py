@@ -24,6 +24,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from typing import Protocol
 import urllib.parse
 import warnings
 
@@ -61,6 +62,8 @@ VEGA_LITE = ".".join(alt.SCHEMA_VERSION.lstrip("v").split(".")[:2])
 URL_SAFE = ",.-_:;/=+!*()~$@?' "
 # Above this many rows a vector fallback outweighs its chart; the print fallback becomes a PNG.
 STATIC_SVG_ROWS = 5_000
+# Rows one query may return.
+MAX_ROWS = 100_000
 GENERATOR = '<meta name="generator" content="querymd-v1">'
 # Reports written before the rename may still be replaced.
 GENERATOR_MARKERS = (GENERATOR, '<meta name="generator" content="markdown-report-v1">')
@@ -114,7 +117,19 @@ def parse_report(text: str) -> tuple[dict, str]:
     return config, text[match.end():]
 
 
-def compose_report(config: dict, base: Path) -> tuple[dict, list]:
+def inside(path: Path, root: Path | None, origin: str) -> Path:
+    """Refuse a file outside root, when the caller set one."""
+    if root is not None and not path.is_relative_to(root):
+        raise ValueError(f"{origin}: a file outside {root.name} cannot be used")
+    return path
+
+
+def shown(path: Path, root: Path | None) -> str:
+    """The path as provenance records it: relative to root, when the caller set one."""
+    return str(path if root is None else path.relative_to(root))
+
+
+def compose_report(config: dict, base: Path, root: Path | None = None) -> tuple[dict, list]:
     includes = config.get("include", [])
     if not isinstance(includes, list) or any(not isinstance(path, str) for path in includes):
         raise ValueError("include must be a list of YAML file paths")
@@ -144,23 +159,22 @@ def compose_report(config: dict, base: Path) -> tuple[dict, list]:
         if not isinstance(evidence, list) or any(not isinstance(path, str) for path in evidence):
             raise ValueError(f"{origin}: evidence must be a list of file paths")
         for path in evidence:
-            path = str((directory / path).resolve(strict=True))
+            path = str(inside((directory / path).resolve(), root, f"{origin}: evidence {path}").resolve(strict=True))
             if path not in merged["evidence"]:
                 merged["evidence"].append(path)
 
     for filename in includes:
-        path = (include_base / filename).resolve(strict=True)
+        path = inside((include_base / filename).resolve(), root, f"include {filename}").resolve(strict=True)
         text = path.read_text(encoding="utf-8")
-        definition = mapping(yaml.safe_load(text), str(path))
-        validate_definition(definition, str(path))
+        definition = mapping(yaml.safe_load(text), shown(path, root))
+        validate_definition(definition, shown(path, root))
         if "include" in definition or "base_dir" in definition:
             raise ValueError(f"{path}: library definitions cannot include other files or set base_dir")
-        merge(definition, path.parent, str(path), local=False)
-        definitions.append({"path": str(path), "sha256": hashlib.sha256(text.encode()).hexdigest()})
+        merge(definition, path.parent, shown(path, root), local=False)
+        definitions.append({"path": shown(path, root), "sha256": hashlib.sha256(text.encode()).hexdigest()})
     merge(config, base, "report", local=True)
-    for key in ("sources", "queries"):
-        if not merged[key]:
-            raise ValueError(f"{key} must not be empty after including library definitions")
+    if not merged["queries"]:
+        raise ValueError("queries must not be empty after including library definitions")
     return config | merged, definitions
 
 
@@ -360,13 +374,16 @@ def query_rows(connection: duckdb.DuckDBPyConnection, sql: str, parameters: dict
     if missing:
         raise ValueError(f"Missing query parameters: {', '.join(sorted(missing))}")
     cursor = connection.execute(sql, {key: parameters[key] for key in required})
-    columns = [column[0] for column in cursor.description]
+    # shortcut: results fit in memory, use streaming exports for reports above 100,000 rows.
+    return checked_rows([column[0] for column in cursor.description], cursor.fetchmany(MAX_ROWS + 1))
+
+
+def checked_rows(columns: list, rows: list) -> tuple[list, list]:
+    """Name each row's values and apply the limits every query has, whoever ran it."""
     if len(set(columns)) != len(columns):
         raise ValueError("Query columns must have unique names; add SQL aliases")
-    # shortcut: results fit in memory, use streaming exports for reports above 100,000 rows.
-    rows = cursor.fetchmany(100_001)
-    if len(rows) > 100_000:
-        raise ValueError("Report query exceeds 100,000 rows; aggregate or filter it in SQL")
+    if len(rows) > MAX_ROWS:
+        raise ValueError(f"Report query exceeds {MAX_ROWS:,} rows; aggregate or filter it in SQL")
     return columns, [dict(zip(columns, map(json_value, row), strict=True)) for row in rows]
 
 
@@ -1015,6 +1032,24 @@ def headline_html(name: str, plan: "Plan", results: "Results") -> str:
 
 
 @dataclass
+class Answer:
+    """What a Runner returns for one query: values in column order, and the parameters the SQL used."""
+    columns: list
+    rows: list
+    parameters: set
+
+
+class Runner(Protocol):
+    """Runs a report's queries somewhere other than QueryMD's own DuckDB."""
+
+    def run(self, name: str, sql: str, parameters: dict) -> Answer:
+        """Run one query. An error should be a ValueError that says what to change."""
+
+    def sources(self) -> dict:
+        """Describe what the queries read, for the report's provenance. Called after every query has run."""
+
+
+@dataclass
 class Plan:
     """A resolved report: composed definitions, effective parameters and parsed Markdown."""
     path: Path
@@ -1028,6 +1063,7 @@ class Plan:
     tokens: list
     found: list
     inline: list
+    root: Path | None = None
 
     @property
     def queries(self) -> dict:
@@ -1062,13 +1098,19 @@ class Results:
     evidence: list
 
 
-def resolve(report: Path, overrides: dict) -> Plan:
-    """Parse and compose the report, bind parameters and check every reference."""
-    report = report.resolve(strict=True)
-    text = report.read_text(encoding="utf-8")
+def resolve(report: Path, overrides: dict, *, text: str | None = None, root: Path | None = None) -> Plan:
+    """Parse and compose the report, bind parameters and check every reference.
+
+    Pass text to use a draft in place of the file's contents; report then only says where relative
+    paths start, and need not exist. Pass root to refuse includes and evidence outside that directory.
+    """
+    report = report.resolve(strict=text is None)
+    root = root.resolve(strict=True) if root is not None else None
+    if text is None:
+        text = report.read_text(encoding="utf-8")
     config, body = parse_report(text)
     local = {key: set(config.get(key, {})) for key in DEFINITIONS}
-    config, definitions = compose_report(config, report.parent)
+    config, definitions = compose_report(config, report.parent, root)
     declared = config.get("parameters", {})
     unknown = overrides.keys() - declared.keys()
     if unknown:
@@ -1082,7 +1124,8 @@ def resolve(report: Path, overrides: dict) -> Plan:
     tokens = markdown.parse(body)
     plan = Plan(report, text, body, config, definitions, local, parameters, markdown, tokens,
                 references(tokens), inline_references(tokens) +
-                [match for text in header_texts(config) for match in INLINE.finditer(text)])
+                [match for header in header_texts(config) for match in INLINE.finditer(header)],
+                root)
     for match in plan.inline:
         kind, name, column, _ = match.groups()
         if kind == "param" and name not in parameters:
@@ -1122,8 +1165,38 @@ def resolve(report: Path, overrides: dict) -> Plan:
     return plan
 
 
-def execute(plan: Plan) -> Results:
-    """Load the sources, run every query in one read-only transaction, and fingerprint evidence."""
+def execute(plan: Plan, runner: Runner | None = None) -> Results:
+    """Run every query and fingerprint evidence.
+
+    Without a runner, QueryMD loads the report's sources into DuckDB and reads them in one transaction.
+    """
+    if runner is None:
+        sources, rows, used_parameters = execute_locally(plan)
+    else:
+        if plan.config["sources"]:
+            raise ValueError("sources cannot be used here: this report's queries run on existing tables, "
+                             "so remove sources and name the tables in the SQL")
+        rows = {}
+        used_parameters = set()
+        for name, sql in plan.queries.items():
+            try:
+                answer = runner.run(name, sql, dict(plan.parameters))
+                rows[name] = checked_rows(list(answer.columns), list(answer.rows))
+            except ValueError as error:
+                raise ValueError(f"Query {name}: {error}") from error
+            used_parameters |= set(answer.parameters)
+        sources = runner.sources()
+    evidence = []
+    for path in plan.config.get("evidence", []):
+        path = (plan.path.parent / path).resolve(strict=True)
+        evidence.append(fingerprint(path, hash_content=True) | {"path": shown(path, plan.root)})
+    return Results(sources, rows, used_parameters, evidence)
+
+
+def execute_locally(plan: Plan) -> tuple[dict, dict, set]:
+    """Load the sources and run every query in one read-only transaction."""
+    if not plan.config["sources"]:
+        raise ValueError("sources must not be empty after including library definitions")
     rows = {}
     used_parameters = set()
     with duckdb.connect() as connection:
@@ -1136,9 +1209,7 @@ def execute(plan: Plan) -> Results:
             except (duckdb.Error, ValueError) as error:
                 raise ValueError(f"Query {name}: {error}") from error
         connection.execute("COMMIT")
-    evidence = [fingerprint((plan.path.parent / path).resolve(strict=True), hash_content=True)
-                for path in plan.config.get("evidence", [])]
-    return Results(sources, rows, used_parameters, evidence)
+    return sources, rows, used_parameters
 
 
 def warn_unused(plan: Plan, results: Results) -> None:
@@ -1278,7 +1349,7 @@ def render(plan: Plan, results: Results) -> str:
                                json.dumps(provenance, indent=2, default=str).encode(), "Sources and parameters")
     definition_link = download("report.md", "text/markdown", plan.text.encode(), "Report definition")
     resolved = ({key: value for key, value in plan.config.items() if key not in {"include", "base_dir"}} |
-                {"parameters": plan.parameters})
+                {"parameters": plan.parameters, "evidence": [item["path"] for item in results.evidence]})
     resolved_text = "```report\n" + yaml.safe_dump(resolved, sort_keys=False) + "```\n\n" + plan.body
     resolved_link = download("resolved-report.md", "text/markdown", resolved_text.encode(), "Resolved definition")
     css = (ASSETS / "report.css").read_text(encoding="utf-8")
@@ -1352,6 +1423,15 @@ def build(report: Path, output: Path, overrides: dict) -> Path:
         staged.write_text(page, encoding="utf-8")
         staged.replace(output)
     return output
+
+
+def compose(report: Path, overrides: dict | None = None, *, runner: Runner | None = None,
+            text: str | None = None, root: Path | None = None) -> str:
+    """Return the report as one HTML page, without writing a file. See resolve for text and root."""
+    plan = resolve(report, overrides or {}, text=text, root=root)
+    results = execute(plan, runner)
+    warn_unused(plan, results)
+    return render(plan, results)
 
 
 def check(report: Path, overrides: dict) -> dict:
