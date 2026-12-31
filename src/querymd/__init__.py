@@ -1,6 +1,6 @@
 """Composable SQL and Markdown reports."""
 
-from .render import Answer, Plan, Runner, compose, resolve
+from .render import Answer, Fonts, Plan, Runner, Typeface, compose, resolve
 
 
-__all__ = ["Answer", "Plan", "Runner", "compose", "resolve"]
+__all__ = ["Answer", "Fonts", "Plan", "Runner", "Typeface", "compose", "resolve"]
