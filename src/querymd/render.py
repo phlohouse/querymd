@@ -387,7 +387,44 @@ def checked_rows(columns: list, rows: list) -> tuple[list, list]:
     return columns, [dict(zip(columns, map(json_value, row), strict=True)) for row in rows]
 
 
-def theme(*, dark: bool) -> dict:
+@dataclass(frozen=True)
+class Typeface:
+    """A bundled font: the family name its files declare, and the CSS font-feature-settings it is set with."""
+    family: str
+    woff2: Path
+    # The static chart renderer reads fonts from this file's folder; only the text face needs one.
+    ttf: Path | None = None
+    features: str = "normal"
+    weights: str = "100 900"
+
+
+@dataclass(frozen=True)
+class Fonts:
+    """The faces a report is set in: `text` for prose, tables and charts, `code` for code."""
+    text: Typeface = Typeface("Inter Variable", ASSETS / "fonts/InterVariable.woff2",
+                              ASSETS / "fonts/InterVariable.ttf", '"ss03", "cv11"')
+    code: Typeface = Typeface("OpenMono", ASSETS / "fonts/OpenMono-Regular.woff2", weights="400")
+
+    def __post_init__(self) -> None:
+        if self.text.ttf is None:
+            raise ValueError(f"The text font {self.text.family!r} needs a TTF file, which draws the static charts")
+
+    def css(self) -> str:
+        """The faces with their files inline, and the variables report.css sets text with."""
+        faces = "".join(
+            f'@font-face {{ font-family: "{face.family}"; src: url("data:font/woff2;base64,'
+            f'{base64.b64encode(face.woff2.read_bytes()).decode("ascii")}") format("woff2"); '
+            f'font-style: normal; font-weight: {face.weights}; font-display: swap; }}\n'
+            for face in (self.text, self.code))
+        return (f'{faces}:root {{ --body: "{self.text.family}", system-ui, -apple-system, sans-serif; '
+                f'--body-features: {self.text.features}; '
+                f'--mono: "{self.code.family}", ui-monospace, monospace; }}\n')
+
+
+FONTS = Fonts()
+
+
+def theme(*, dark: bool, font: str = Fonts.text.family) -> dict:
     """Shared chart typography, colours, and geometry, matching the report's paper and type."""
     ink = "#ededee" if dark else "#171717"
     muted = "#a2a2a6" if dark else "#6b6b6b"
@@ -395,7 +432,7 @@ def theme(*, dark: bool) -> dict:
     faint = "#8e8e94" if dark else "#737373"
     grid = "#26262a" if dark else "#f0f0f1"
     return {
-        "background": "#161618" if dark else "#ffffff", "font": "Inter Variable", "padding": 4,
+        "background": "#161618" if dark else "#ffffff", "font": font, "padding": 4,
         "view": {"stroke": None},
         # A single series has no colour encoding; it takes the first palette colour here.
         "mark": {"color": (DARK_PALETTE if dark else PALETTE)[0]},
@@ -469,9 +506,9 @@ def is_composite(spec: dict) -> bool:
         isinstance(encoding, dict) and bool(FACET_ENCODINGS & encoding.keys()))
 
 
-def themed(spec: dict, *, dark: bool) -> dict:
+def themed(spec: dict, *, dark: bool, font: str = Fonts.text.family) -> dict:
     """Apply the report theme under any config the spec sets itself."""
-    return spec | {"config": deep_merge(theme(dark=dark), spec.get("config", {}))}
+    return spec | {"config": deep_merge(theme(dark=dark, font=font), spec.get("config", {}))}
 
 
 def chart_spec(settings: dict, columns: list, rows: list, *, dark: bool = False) -> dict:
@@ -1273,8 +1310,9 @@ def renderer_digest() -> dict:
     return {"sha256": hashlib.sha256(combined.encode()).hexdigest(), "files": files}
 
 
-def render(plan: Plan, results: Results) -> str:
+def render(plan: Plan, results: Results, fonts: Fonts = FONTS) -> str:
     """Assemble the standalone HTML page."""
+    font = fonts.text.family
     renderer = renderer_digest()
     record, digest = snapshot(plan, results)
     built = built_at()
@@ -1289,7 +1327,7 @@ def render(plan: Plan, results: Results) -> str:
     if VEGA_LITE not in vl_convert.get_vegalite_versions():
         raise ValueError(f"Altair emits Vega-Lite {VEGA_LITE}, which this vl-convert-python cannot compile; "
                          "upgrade vl-convert-python or pin an older altair")
-    vl_convert.register_font_directory(str(ASSETS / "fonts"))
+    vl_convert.register_font_directory(str(fonts.text.ttf.parent))
     # Only referenced charts are rendered; library charts a report does not use cost nothing.
     for name in plan.referenced_charts():
         settings = plan.charts[name]
@@ -1298,7 +1336,7 @@ def render(plan: Plan, results: Results) -> str:
         try:
             body = chart_body(settings, columns, rows)
             # One light static image is the print and no-JavaScript fallback; the browser draws the rest.
-            light = themed(body, dark=False)
+            light = themed(body, dark=False, font=font)
             if len(rows) <= STATIC_SVG_ROWS:
                 fallback = vl_convert.vegalite_to_svg(light, vl_version=VEGA_LITE)
             else:
@@ -1342,6 +1380,8 @@ def render(plan: Plan, results: Results) -> str:
         "report_sha256": hashlib.sha256(plan.text.encode()).hexdigest(),
         "renderer_sha256": renderer["sha256"],
         "renderer_files": renderer["files"],
+        "fonts": {face.family: hashlib.sha256(face.woff2.read_bytes()).hexdigest()
+                  for face in (fonts.text, fonts.code)},
         "versions": {name: importlib.metadata.version(name) for name in
                      ["duckdb", "altair", "vl-convert-python", "PyYAML", "markdown-it-py"]},
     }
@@ -1352,10 +1392,7 @@ def render(plan: Plan, results: Results) -> str:
                 {"parameters": plan.parameters, "evidence": [item["path"] for item in results.evidence]})
     resolved_text = "```report\n" + yaml.safe_dump(resolved, sort_keys=False) + "```\n\n" + plan.body
     resolved_link = download("resolved-report.md", "text/markdown", resolved_text.encode(), "Resolved definition")
-    css = (ASSETS / "report.css").read_text(encoding="utf-8")
-    for font in (ASSETS / "fonts").glob("*.woff2"):
-        encoded = base64.b64encode(font.read_bytes()).decode("ascii")
-        css = css.replace(f'url("fonts/{font.name}")', f'url("data:font/woff2;base64,{encoded}")')
+    css = fonts.css() + (ASSETS / "report.css").read_text(encoding="utf-8")
     data_links = "".join(csv_files.values())
     script = (ASSETS / "report.js").read_text(encoding="utf-8")
 
@@ -1390,7 +1427,7 @@ def render(plan: Plan, results: Results) -> str:
             f'<script type="application/json" id="chart-specs">{embedded(specs)}</script>'
             f'<script type="application/json" id="chart-data">{embedded(datasets)}</script>'
             '<script type="application/json" id="chart-themes">'
-            f'{embedded({"light": theme(dark=False), "dark": theme(dark=True)})}</script>'
+            f'{embedded({"light": theme(dark=False, font=font), "dark": theme(dark=True, font=font)})}</script>'
             f'{vega_script}<script>{script}</script></body></html>')
 
 
@@ -1426,12 +1463,15 @@ def build(report: Path, output: Path, overrides: dict) -> Path:
 
 
 def compose(report: Path, overrides: dict | None = None, *, runner: Runner | None = None,
-            text: str | None = None, root: Path | None = None) -> str:
-    """Return the report as one HTML page, without writing a file. See resolve for text and root."""
+            text: str | None = None, root: Path | None = None, fonts: Fonts = FONTS) -> str:
+    """Return the report as one HTML page, without writing a file. See resolve for text and root.
+
+    `fonts` sets the page and its charts in other faces, such as those of the app that shows it.
+    """
     plan = resolve(report, overrides or {}, text=text, root=root)
     results = execute(plan, runner)
     warn_unused(plan, results)
-    return render(plan, results)
+    return render(plan, results, fonts)
 
 
 def check(report: Path, overrides: dict) -> dict:

@@ -115,6 +115,17 @@ page = querymd.compose(Path("weekly.md"), {"week": 7}, runner=Warehouse())
 yet, and `root` to refuse `include` and `evidence` files outside a directory. `querymd.resolve`
 checks a report without running it, and returns its title, queries and parameters.
 
+To match the app that shows the page, pass `fonts`. The page embeds the WOFF2 files, and the static
+charts read the TTF, so `family` must be the name that the TTF itself declares:
+
+```python
+fonts = querymd.Fonts(
+    text=querymd.Typeface("Geist", Path("Geist-Variable.woff2"), Path("Geist-Variable.ttf")),
+    code=querymd.Typeface("Geist Mono", Path("GeistMono-Variable.woff2")),
+)
+page = querymd.compose(Path("weekly.md"), runner=Warehouse(), fonts=fonts)
+```
+
 ## Reference from another project
 
 QueryMD is published on PyPI as `phlo-querymd`. The import name and the command are still `querymd`:

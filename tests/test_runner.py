@@ -53,6 +53,23 @@ class RunnerTest(unittest.TestCase):
     def compose(self, body="{{ table:totals }}\n", **settings):
         return querymd.compose(self.report, runner=self.rows, text=self.text(body), root=self.root, **settings)
 
+    def test_fonts_replace_the_default_faces(self):
+        own = reporter.ASSETS / "fonts"
+        text = querymd.Typeface("House Sans", own / "OpenMono-Regular.woff2", own / "InterVariable.ttf")
+        self.config["charts"] = {"sites": {"query": "totals", "type": "bar", "x": "site", "y": "total"}}
+        page = self.compose("{{ chart:sites }}\n", fonts=querymd.Fonts(text=text))
+        self.assertNotIn("Inter Variable", page)
+        self.assertIn('--body: "House Sans"', page)
+        self.assertIn('--body-features: normal', page)
+        self.assertIn('--mono: "OpenMono"', page)
+        self.assertEqual(page.count('"font":"House Sans"'), 2)
+        self.assertRegex(page, r'<svg[^§]*font-family="House Sans"')
+        self.assertEqual(set(self.provenance(page)["fonts"]), {"House Sans", "OpenMono"})
+
+    def test_the_text_font_needs_a_ttf(self):
+        with self.assertRaisesRegex(ValueError, "needs a TTF"):
+            querymd.Fonts(text=querymd.Typeface("House Sans", Path("sans.woff2")))
+
     def provenance(self, page):
         links = re.findall(r'href="data:application/json[^,]*,([^"]+)"', page)
         return next(record for record in (json.loads(urllib.parse.unquote(link)) for link in links)
